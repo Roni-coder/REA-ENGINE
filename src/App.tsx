@@ -11,6 +11,7 @@ import {
   type SessionListItem,
 } from "./api/client";
 import { AiFinderPanel } from "./components/AiFinderPanel";
+import { ClonePanel } from "./components/ClonePanel";
 import { FileInspector } from "./components/FileInspector";
 import { FileSidebar } from "./components/FileSidebar";
 import { GitHubEnginePanel } from "./components/GitHubEnginePanel";
@@ -27,15 +28,17 @@ type ActiveTab =
   | "simulator"
   | "network"
   | "ai"
+  | "clone"
   | "github";
 
 const SESSION_TABS: Array<[ActiveTab, string]> = [
   ["overview", "Ringkasan"],
   ["inspector", "Inspektor"],
   ["workflow", "Alur Kerja"],
-  ["simulator", "Simulasi APK"],
+  ["simulator", "Simulasi"],
   ["network", "Jaringan"],
   ["ai", "Cari AI"],
+  ["clone", "Clone APK"],
   ["github", "Engine REA"],
 ];
 
@@ -58,6 +61,7 @@ export default function App() {
   const [aiWorkflowError, setAiWorkflowError] = useState<string | null>(null);
   const [networkBusy, setNetworkBusy] = useState(false);
   const [aiSearchBusy, setAiSearchBusy] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
   const [aiInitialQuery, setAiInitialQuery] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -69,6 +73,7 @@ export default function App() {
     if (id === "workflow") return isGeneratingAi;
     if (id === "network") return networkBusy;
     if (id === "ai") return aiSearchBusy;
+    if (id === "clone") return cloneBusy;
     if (id === "github") return githubBusy;
     return false;
   };
@@ -133,6 +138,7 @@ export default function App() {
       setAiWorkflowError(null);
       setNetworkBusy(false);
       setAiSearchBusy(false);
+      setCloneBusy(false);
       await refreshSessions();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Gagal menganalisis file yang diunggah.");
@@ -154,6 +160,7 @@ export default function App() {
       setAiWorkflowError(null);
       setNetworkBusy(false);
       setAiSearchBusy(false);
+      setCloneBusy(false);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Sesi tidak dapat dibuka.");
       await refreshSessions();
@@ -170,6 +177,7 @@ export default function App() {
       setAiWorkflowError(null);
       setNetworkBusy(false);
       setAiSearchBusy(false);
+      setCloneBusy(false);
     }
     await refreshSessions();
   };
@@ -460,6 +468,22 @@ export default function App() {
                   void openFile(path, lineStart, lineEnd)
                 }
                 onBusyChange={setAiSearchBusy}
+              />
+            </div>
+
+            <div className={tab === "clone" ? "block" : "hidden"}>
+              <ClonePanel
+                sessionId={session.sessionId}
+                initialAppName={session.simulator.appName}
+                initialPackageName={session.manifest?.packageName ?? null}
+                initialClonePlan={session.clonePlan ?? null}
+                onUpdateClonePlan={(clonePlan) => {
+                  const targetSessionId = session.sessionId;
+                  setSession((prev) =>
+                    prev && prev.sessionId === targetSessionId ? { ...prev, clonePlan } : prev,
+                  );
+                }}
+                onBusyChange={setCloneBusy}
               />
             </div>
           </main>

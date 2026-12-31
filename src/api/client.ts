@@ -88,6 +88,7 @@ function assertSessionSummary(data: unknown): SessionSummary {
     network,
     dynamicCapture: summary.dynamicCapture ?? null,
     simulator,
+    clonePlan: summary.clonePlan ?? null,
   };
 }
 
@@ -310,3 +311,72 @@ export async function explainReaJson(
   return data.explanation;
 }
 
+export async function requestClonePreview(
+  sessionId: string,
+  options?: Partial<import("../../shared/types").CloneProjectOptions>,
+): Promise<import("../../shared/types").CloneProjectPreview> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/clone/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ options: options ?? {} }),
+  });
+  const data = await parseJsonOrThrow<{
+    preview: import("../../shared/types").CloneProjectPreview;
+  }>(res);
+  return data.preview;
+}
+
+export async function downloadCloneProjectZip(
+  sessionId: string,
+  options: import("../../shared/types").CloneProjectOptions,
+): Promise<{ fileName: string }> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/clone/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ options }),
+  });
+  if (!res.ok) {
+    const rawText = await res.text().catch(() => "");
+    let message = `Gagal mengunduh ZIP proyek (${res.status}).`;
+    if (rawText.trim()) {
+      try {
+        const parsed = JSON.parse(rawText) as { error?: unknown };
+        if (typeof parsed.error === "string") message = parsed.error;
+      } catch {
+        message = rawText.slice(0, 160);
+      }
+    }
+    throw new Error(message);
+  }
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const fileName = match ? match[1] : "rea-clone-project.zip";
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { fileName };
+}
+
+export async function requestAiClonePlan(
+  sessionId: string,
+  options: import("../../shared/types").CloneProjectOptions,
+): Promise<{
+  clonePlan: import("../../shared/types").CloneBlueprintAiPlan;
+  preview: import("../../shared/types").CloneProjectPreview;
+}> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/clone/ai-plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ options }),
+  });
+  return parseJsonOrThrow<{
+    clonePlan: import("../../shared/types").CloneBlueprintAiPlan;
+    preview: import("../../shared/types").CloneProjectPreview;
+  }>(res);
+}

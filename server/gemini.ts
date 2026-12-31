@@ -2,11 +2,13 @@ import { GoogleGenAI } from "@google/genai";
 import type {
   AiSearchResult,
   CallChainFlow,
+  CloneBlueprintAiPlan,
+  CloneProjectOptions,
   GitHubReaExplanation,
   StaticNetworkProfile,
   WorkflowMap,
 } from "../shared/types.js";
-import type { StoredSession } from "./analyzer.js";
+import { persistSession, type StoredSession } from "./analyzer.js";
 
 const DEFAULT_MODEL = "gemini-helium";
 
@@ -349,6 +351,7 @@ export async function generateAiWorkflow(session: StoredSession): Promise<Workfl
     };
 
     session.workflow = workflow;
+    persistSession(session);
     return workflow;
   } catch (error) {
     const mapped = formatGeminiError(error);
@@ -532,6 +535,7 @@ export async function generateAiNetworkAnalysis(
       })),
     };
     session.network = nextProfile;
+    persistSession(session);
     return nextProfile;
   } catch (error) {
     const mapped = formatGeminiError(error);
@@ -610,3 +614,94 @@ export async function explainReaJsonWithAi(
   }
 }
 
+const clonePlanResponseSchema = {
+  type: "object",
+  properties: {
+    summary: { type: "string" },
+    architectureSteps: { type: "array", items: { type: "string" } },
+    moduleNotes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          module: { type: "string" },
+          purpose: { type: "string" },
+          sourceEvidence: { type: "string" },
+        },
+        required: ["module", "purpose", "sourceEvidence"],
+      },
+    },
+    permissionsReview: { type: "array", items: { type: "string" } },
+    caveats: { type: "array", items: { type: "string" } },
+  },
+  required: ["summary", "architectureSteps", "moduleNotes", "permissionsReview", "caveats"],
+};
+
+export async function generateAiClonePlan(
+  session: StoredSession,
+  options: CloneProjectOptions,
+): Promise<CloneBlueprintAiPlan> {
+  const ai = createGeminiClient();
+  const context = buildWorkflowContext(session);
+  const screenList = (session.simulator?.screens ?? [])
+    .slice(0, 12)
+    .map((s) => `- ${s.title} (${s.activityName})${s.layoutFile ? ` | layout: ${s.layoutFile}` : ""}`)
+    .join("\n");
+
+  const prompt = [
+    "Susun rencana rekonstruksi bersih (clean-room Android Studio Kotlin project) dalam Bahasa Indonesia untuk identitas proyek baru berikut:",
+    `- Nama aplikasi baru: ${options.appName}`,
+    `- Package name baru: ${options.packageName}`,
+    `- Versi: ${options.versionName} (${options.versionCode}), SDK ${options.minSdk}-${options.targetSdk}`,
+    "",
+    "Layar hasil rekonstruksi:",
+    screenList || "- MainActivity",
+    "",
+    "Bukti analisis statis artefak sumber:",
+    context,
+  ].join("\n");
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: DEFAULT_MODEL,
+      store: false,
+      system_instruction:
+        "Anda adalah arsitek Android senior di REA Studio. Berikan panduan rekonstruksi bersih (clean-room) untuk membangun ulang struktur aplikasi sebagai proyek Kotlin Android Studio baru berdasarkan bukti statis. Gunakan Bahasa Indonesia yang ringkas dan jelas. Jangan pernah menyarankan pembobolan lisensi, DRM, SSL pinning, bypass autentikasi, atau penandatanganan ulang biner pihak ketiga. Selalu dasarkan sourceEvidence pada file atau data yang benar-benar ada.",
+      input: prompt,
+      generation_config: { thinking_level: "low" },
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: clonePlanResponseSchema,
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || "{}") as Omit<
+      CloneBlueprintAiPlan,
+      "generatedAt" | "model"
+    >;
+
+    const plan: CloneBlueprintAiPlan = {
+      summary: parsed.summary || "Rencana rekonstruksi bersih siap digunakan sebagai panduan implementasi di Android Studio.",
+      architectureSteps: Array.isArray(parsed.architectureSteps)
+        ? parsed.architectureSteps.slice(0, 10)
+        : [],
+      moduleNotes: Array.isArray(parsed.moduleNotes) ? parsed.moduleNotes.slice(0, 10) : [],
+      permissionsReview: Array.isArray(parsed.permissionsReview)
+        ? parsed.permissionsReview.slice(0, 10)
+        : [],
+      caveats: Array.isArray(parsed.caveats) ? parsed.caveats.slice(0, 10) : [],
+      generatedAt: new Date().toISOString(),
+      model: DEFAULT_MODEL,
+    };
+
+    session.clonePlan = plan;
+    persistSession(session);
+    return plan;
+  } catch (error) {
+    const mapped = formatGeminiError(error);
+    const err = new Error(mapped.message);
+    (err as Error & { status?: number }).status = mapped.status;
+    throw err;
+  }
+}

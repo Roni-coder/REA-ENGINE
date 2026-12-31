@@ -2,12 +2,71 @@ import type {
   DexClassInfo,
   DexSummary,
   ManifestSummary,
+  SimulatorAsset,
   SimulatorModel,
   SimulatorScreen,
+  SimulatorTheme,
   SimulatorWidget,
   StaticNetworkProfile,
 } from "../shared/types.js";
 import type { StoredFile } from "./analyzer.js";
+
+const HEX_COLOR_PATTERN = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const MAX_SIMULATOR_ASSETS = 18;
+const MAX_WEB_PREVIEW_CHARS = 120_000;
+
+function normalizeAndroidColor(raw: string | undefined, colors: Map<string, string>): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("@color/")) {
+    const key = trimmed.slice("@color/".length).toLowerCase();
+    return colors.get(key);
+  }
+  if (!HEX_COLOR_PATTERN.test(trimmed)) return undefined;
+  if (trimmed.length === 4 || trimmed.length === 5) {
+    const chars = trimmed.slice(1).split("");
+    if (chars.length === 3) {
+      return `#${chars.map((c) => c + c).join("")}`.toUpperCase();
+    }
+    const rgb = chars.slice(1).map((c) => c + c).join("");
+    return `#${rgb}`.toUpperCase();
+  }
+  if (trimmed.length === 9) {
+    const alpha = Number.parseInt(trimmed.slice(1, 3), 16);
+    if (alpha === 0) return "transparent";
+    return `#${trimmed.slice(3)}`.toUpperCase();
+  }
+  return trimmed.toUpperCase();
+}
+
+function parseColorResources(files: StoredFile[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const f of files) {
+    if (!f.hasTextContent || !f.content) continue;
+    const lower = f.path.toLowerCase();
+    if (!lower.includes("res/values") && !lower.endsWith("colors.xml") && !lower.endsWith("themes.xml") && !lower.endsWith("styles.xml")) {
+      continue;
+    }
+    for (const m of f.content.matchAll(/<color\b[^>]*name\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)<\/color>/gi)) {
+      const key = m[1].trim().toLowerCase();
+      const val = normalizeAndroidColor(m[2].replace(/<[^>]+>/g, "").trim(), map);
+      if (key && val && !map.has(key)) {
+        map.set(key, val);
+      }
+    }
+    for (const m of f.content.matchAll(/<item\b[^>]*name\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)<\/item>/gi)) {
+      const key = m[1].trim().toLowerCase();
+      const rawVal = m[2].replace(/<[^>]+>/g, "").trim();
+      if (/color|background|accent|primary|status/i.test(key)) {
+        const resolved = normalizeAndroidColor(rawVal, map);
+        if (resolved && !map.has(key)) {
+          map.set(key, resolved);
+        }
+      }
+    }
+  }
+  return map;
+}
 
 function parseStringResources(files: StoredFile[]): Map<string, string> {
   const map = new Map<string, string>();
@@ -37,15 +96,167 @@ function resolveText(raw: string | undefined, strings: Map<string, string>): str
   return trimmed;
 }
 
+function assetBaseKey(filePath: string): string {
+  const name = filePath.split("/").pop() ?? filePath;
+  return name.replace(/\.9\.png$/i, "").replace(/\.[^.]+$/, "").toLowerCase();
+}
+
+function classifyAssetKind(filePath: string): SimulatorAsset["kind"] {
+  const lower = filePath.toLowerCase();
+  if (lower.includes("mipmap") || /ic_launcher|app_icon|launcher_icon/.test(lower)) return "icon";
+  if (lower.includes("drawable")) return "drawable";
+  return "asset";
+}
+
+function buildAssetsIndex(imageAssets: Map<string, string>): {
+  list: SimulatorAsset[];
+  byKey: Map<string, string>;
+  appIconDataUrl?: string;
+} {
+  const entries = [...imageAssets.entries()].map(([path, dataUrl]) => {
+    const lower = path.toLowerCase();
+    let score = 0;
+    if (/ic_launcher(_round)?\.(png|webp|jpg|jpeg)$/i.test(lower)) score += 100;
+    if (/app_icon|icon|logo|brand|splash/i.test(lower)) score += 50;
+    if (lower.includes("xxxhdpi")) score += 12;
+    else if (lower.includes("xxhdpi")) score += 10;
+    else if (lower.includes("xhdpi")) score += 8;
+    else if (lower.includes("hdpi")) score += 6;
+    if (lower.includes("mipmap")) score += 15;
+    if (lower.includes("drawable")) score += 10;
+    return { path, dataUrl, key: assetBaseKey(path), kind: classifyAssetKind(path), score };
+  });
+
+  entries.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+
+  const byKey = new Map<string, string>();
+  const list: SimulatorAsset[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const e of entries) {
+    if (!byKey.has(e.key)) {
+      byKey.set(e.key, e.dataUrl);
+    }
+    if (list.length < MAX_SIMULATOR_ASSETS && !seenKeys.has(e.key)) {
+      seenKeys.add(e.key);
+      list.push({
+        key: e.key,
+        path: e.path,
+        dataUrl: e.dataUrl,
+        kind: e.kind,
+      });
+    }
+  }
+
+  const iconCandidate =
+    entries.find((e) => /ic_launcher(_round)?\.(png|webp|jpg|jpeg)$/i.test(e.path)) ??
+    entries.find((e) => /ic_launcher|app_icon|logo/i.test(e.key)) ??
+    entries.find((e) => e.kind === "icon");
+
+  return {
+    list,
+    byKey,
+    appIconDataUrl: iconCandidate?.dataUrl,
+  };
+}
+
+function buildTheme(
+  colors: Map<string, string>,
+  appIconDataUrl?: string,
+): SimulatorTheme {
+  const pick = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const val = colors.get(k.toLowerCase());
+      if (val && val !== "transparent") return val;
+    }
+    return undefined;
+  };
+
+  const primaryColor =
+    pick("colorprimary", "primary", "purple_500", "md_theme_light_primary", "brand_primary", "color_primary") ??
+    "#1D4ED8";
+  const primaryDarkColor =
+    pick("colorprimarydark", "colorprimaryvariant", "android:statusbarcolor", "purple_700", "primary_dark") ??
+    primaryColor;
+  const accentColor =
+    pick("coloraccent", "colorsecondary", "teal_200", "md_theme_light_secondary", "accent") ??
+    primaryColor;
+  const backgroundColor =
+    pick("android:windowbackground", "windowbackground", "background", "colorbackground", "md_theme_light_background", "screen_bg") ??
+    "#F8FAFC";
+  const textColor =
+    pick("text_primary", "coloronsurface", "md_theme_light_onsurface", "text_color") ??
+    "#0F172A";
+
+  return {
+    primaryColor,
+    primaryDarkColor,
+    accentColor,
+    backgroundColor,
+    textColor,
+    appIconDataUrl,
+  };
+}
+
+function detectEngineHint(
+  files: StoredFile[],
+  hasXmlLayouts: boolean,
+  hasWebHtml: boolean,
+): SimulatorModel["engineHint"] {
+  const paths = files.map((f) => f.path.toLowerCase());
+  const has = (needle: string) => paths.some((p) => p.includes(needle));
+  if (has("libflutter.so") || has("libapp.so") || has("flutter_assets/")) return "flutter";
+  if (has("libil2cpp.so") || has("libunity.so") || has("global-metadata.dat")) return "unity";
+  if (has("index.android.bundle") || has("libhermes.so")) return "react-native";
+  if (has("assets/www/index.html") || (hasWebHtml && paths.some((p) => p.endsWith("androidmanifest.xml")))) {
+    return "webview";
+  }
+  const hasComposeHints = files.some(
+    (f) =>
+      f.hasTextContent &&
+      /androidx\.compose|@composable/i.test(f.content.slice(0, 6000)),
+  );
+  if (hasComposeHints && !hasXmlLayouts) return "jetpack-compose";
+  if (hasXmlLayouts) return "native-xml";
+  if (hasWebHtml) return "webview";
+  return "generic";
+}
+
+function findWebPreviewHtml(files: StoredFile[]): string | undefined {
+  const candidates = files.filter(
+    (f) => f.hasTextContent && f.content && f.extension === "html",
+  );
+  if (candidates.length === 0) return undefined;
+  const preferred =
+    candidates.find((f) => /(?:assets\/www\/|public\/|^)index\.html$/i.test(f.path)) ??
+    candidates.find((f) => f.name.toLowerCase() === "index.html") ??
+    candidates[0];
+  if (!preferred) return undefined;
+  return preferred.content.slice(0, MAX_WEB_PREVIEW_CHARS);
+}
+
 function readAttr(attrs: string, name: string): string | undefined {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m = attrs.match(new RegExp(`\\b${escaped}\\s*=\\s*"([^"]*)"`, "i"));
+  const m = attrs.match(new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*"([^"]*)"`, "i"));
   return m ? m[1] : undefined;
 }
 
 function cleanAndroidId(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   return raw.replace(/^@\+?id\//, "").trim() || undefined;
+}
+
+function resolveDrawableRef(
+  raw: string | undefined,
+  byKey: Map<string, string>,
+): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().toLowerCase();
+  const match = clean.match(/^@(?:drawable|mipmap)\/([a-z0-9_.-]+)$/i);
+  if (match) {
+    return byKey.get(match[1].toLowerCase());
+  }
+  return undefined;
 }
 
 function humanizeName(raw: string): string {
@@ -106,21 +317,29 @@ function findMatchingDexClasses(dexSummaries: DexSummary[], activityName: string
 function parseLayoutWidgets(
   file: StoredFile,
   strings: Map<string, string>,
+  colors: Map<string, string>,
+  assetByKey: Map<string, string>,
   endpoints: StaticNetworkProfile["endpoints"],
   dexClasses: DexClassInfo[],
-): { widgets: SimulatorWidget[]; toolsContext?: string } {
+): { widgets: SimulatorWidget[]; toolsContext?: string; rootBackground?: string } {
   const widgets: SimulatorWidget[] = [];
   let toolsContext: string | undefined;
+  let rootBackground: string | undefined;
   const xml = file.content;
   if (!xml) return { widgets };
 
   const ctxMatch = xml.match(/\btools:context\s*=\s*"([^"]+)"/i);
   if (ctxMatch) toolsContext = ctxMatch[1];
 
+  const rootMatch = xml.match(/<(?!\?|!)[A-Za-z0-9_.$]+\b([^>]*?)>/);
+  if (rootMatch) {
+    rootBackground = normalizeAndroidColor(readAttr(rootMatch[1] ?? "", "android:background"), colors);
+  }
+
   const allMethods = dexClasses.flatMap((c) => c.methods.map((m) => `${c.name.split(".").pop()}.${m.name}()`));
 
   for (const m of xml.matchAll(/<([A-Za-z0-9_.$]+)\b([^>]*?)\/?>/g)) {
-    if (widgets.length >= 16) break;
+    if (widgets.length >= 20) break;
     const tag = m[1];
     if (tag.startsWith("/") || tag.startsWith("?") || tag.startsWith("!")) continue;
     const widgetType = classifyWidget(tag);
@@ -132,6 +351,37 @@ function parseLayoutWidgets(
     const rawHint = resolveText(readAttr(attrs, "android:hint"), strings);
     const rawDesc = resolveText(readAttr(attrs, "android:contentDescription"), strings);
     const onClick = readAttr(attrs, "android:onClick");
+
+    const textColor = normalizeAndroidColor(readAttr(attrs, "android:textColor"), colors);
+    const bgColor = normalizeAndroidColor(
+      readAttr(attrs, "android:backgroundTint") ?? readAttr(attrs, "app:backgroundTint") ?? readAttr(attrs, "android:background"),
+      colors,
+    );
+    const textSize = readAttr(attrs, "android:textSize");
+    const textStyle = readAttr(attrs, "android:textStyle");
+    const gravity = readAttr(attrs, "android:gravity") ?? readAttr(attrs, "android:layout_gravity");
+    const align: SimulatorWidget["align"] = gravity
+      ? /center/i.test(gravity)
+        ? "center"
+        : /right|end/i.test(gravity)
+          ? "right"
+          : "left"
+      : undefined;
+
+    const srcRef =
+      readAttr(attrs, "android:src") ??
+      readAttr(attrs, "app:srcCompat") ??
+      readAttr(attrs, "android:background");
+    let imageDataUrl = widgetType === "image" ? resolveDrawableRef(srcRef, assetByKey) : undefined;
+    if (widgetType === "image" && !imageDataUrl && androidId) {
+      const idTokens = tokenize(androidId);
+      for (const [k, url] of assetByKey) {
+        if (idTokens.some((t) => k.includes(t))) {
+          imageDataUrl = url;
+          break;
+        }
+      }
+    }
 
     const label =
       rawText ||
@@ -186,10 +436,16 @@ function parseLayoutWidgets(
       codeHandlers: matchingMethods,
       linkedFiles,
       networkEndpoints: matchedUrls,
+      imageDataUrl,
+      textColor: textColor && textColor !== "transparent" ? textColor : undefined,
+      backgroundColor: bgColor && bgColor !== "transparent" ? bgColor : undefined,
+      textSize: textSize && /^\d+(?:\.\d+)?(?:sp|dp|px)$/i.test(textSize.trim()) ? textSize.trim() : undefined,
+      textBold: textStyle ? /bold/i.test(textStyle) : undefined,
+      align,
     });
   }
 
-  return { widgets, toolsContext };
+  return { widgets, toolsContext, rootBackground };
 }
 
 function buildFallbackAndroidWidgets(
@@ -198,10 +454,26 @@ function buildFallbackAndroidWidgets(
   dexClasses: DexClassInfo[],
   endpoints: StaticNetworkProfile["endpoints"],
   network: StaticNetworkProfile,
+  appIconDataUrl?: string,
 ): SimulatorWidget[] {
   const widgets: SimulatorWidget[] = [];
   const short = activityName.split(".").pop() ?? activityName;
   const methods = dexClasses.flatMap((c) => c.methods);
+
+  if (appIconDataUrl) {
+    widgets.push({
+      id: `${activityName}::icon`,
+      widgetType: "image",
+      rawTag: "ImageView",
+      label: `Ikon ${humanizeName(short)}`,
+      sourceFile: screenFile,
+      basis: "observation",
+      codeHandlers: [],
+      linkedFiles: [screenFile],
+      networkEndpoints: [],
+      imageDataUrl: appIconDataUrl,
+    });
+  }
 
   widgets.push({
     id: `${activityName}::header`,
@@ -213,6 +485,8 @@ function buildFallbackAndroidWidgets(
     codeHandlers: methods.slice(0, 3).map((m) => `${short}.${m.name}()`),
     linkedFiles: [screenFile],
     networkEndpoints: [],
+    textBold: true,
+    align: "center",
   });
 
   const interactiveMethods = methods
@@ -241,7 +515,7 @@ function buildFallbackAndroidWidgets(
     });
   }
 
-  if (widgets.length === 1) {
+  if (widgets.length <= 2) {
     const chain = network.callChains[0];
     widgets.push({
       id: `${activityName}::action`,
@@ -357,8 +631,13 @@ export function buildSimulatorModel(
   dexSummaries: DexSummary[],
   files: StoredFile[],
   network: StaticNetworkProfile,
+  imageAssets: Map<string, string> = new Map(),
 ): SimulatorModel {
   const strings = parseStringResources(files);
+  const colors = parseColorResources(files);
+  const { list: assets, byKey: assetByKey, appIconDataUrl } = buildAssetsIndex(imageAssets);
+  const theme = buildTheme(colors, appIconDataUrl);
+
   const appName =
     strings.get("app_name") ??
     manifest?.packageName?.split(".").pop() ??
@@ -370,6 +649,8 @@ export function buildSimulatorModel(
       f.path.toLowerCase().includes("res/layout") &&
       f.path.toLowerCase().endsWith(".xml"),
   );
+  const webPreviewHtml = findWebPreviewHtml(files);
+  const engineHint = detectEngineHint(files, layoutFiles.length > 0, Boolean(webPreviewHtml));
   const manifestPath = files.find((f) => f.category === "manifest")?.path;
   const endpoints = network.endpoints ?? [];
   const screens: SimulatorScreen[] = [];
@@ -385,17 +666,36 @@ export function buildSimulatorModel(
       const shortTokens = tokenize(short);
       const dexClasses = findMatchingDexClasses(dexSummaries, act.name);
 
+      const shortStem = short
+        .replace(/Activity$/i, "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
       const layout =
         layoutFiles.find((lf) => lf.content.includes(short) || lf.content.includes(act.name)) ??
+        layoutFiles.find((lf) => {
+          if (!shortStem) return false;
+          const lfStem = lf.name.replace(/\.xml$/i, "").toLowerCase();
+          return (
+            lfStem === `activity_${shortStem}` ||
+            lfStem === `${shortStem}_activity` ||
+            lfStem === `content_${shortStem}` ||
+            lfStem === shortStem
+          );
+        }) ??
         layoutFiles.find((lf) => {
           const lt = tokenize(lf.name);
           return shortTokens.some((t) => lt.includes(t));
         });
 
       let widgets: SimulatorWidget[] = [];
+      let rootBackground: string | undefined;
       if (layout) {
         usedLayouts.add(layout.path);
-        widgets = parseLayoutWidgets(layout, strings, endpoints, dexClasses).widgets;
+        const parsed = parseLayoutWidgets(layout, strings, colors, assetByKey, endpoints, dexClasses);
+        widgets = parsed.widgets;
+        rootBackground = parsed.rootBackground;
       }
       if (widgets.length === 0) {
         const srcFile =
@@ -404,7 +704,14 @@ export function buildSimulatorModel(
           manifestPath ??
           layout?.path ??
           "";
-        widgets = buildFallbackAndroidWidgets(act.name, srcFile, dexClasses, endpoints, network);
+        widgets = buildFallbackAndroidWidgets(
+          act.name,
+          srcFile,
+          dexClasses,
+          endpoints,
+          network,
+          appIconDataUrl,
+        );
       }
 
       const sourceFile =
@@ -436,6 +743,7 @@ export function buildSimulatorModel(
         layoutFile: layout?.path,
         sourceFile,
         basis: layout ? "observation" : "derivation",
+        backgroundColor: rootBackground && rootBackground !== "transparent" ? rootBackground : undefined,
         widgets,
         lifecycleMethods: lifecycleMethods.length > 0 ? lifecycleMethods : [`${short}.onCreate(Bundle)`],
         relatedFiles,
@@ -447,7 +755,14 @@ export function buildSimulatorModel(
 
   for (const lf of layoutFiles) {
     if (usedLayouts.has(lf.path) || screens.length >= 16) continue;
-    const { widgets, toolsContext } = parseLayoutWidgets(lf, strings, endpoints, []);
+    const { widgets, toolsContext, rootBackground } = parseLayoutWidgets(
+      lf,
+      strings,
+      colors,
+      assetByKey,
+      endpoints,
+      [],
+    );
     if (widgets.length === 0) continue;
     screens.push({
       id: `layout::${lf.path}`,
@@ -458,6 +773,7 @@ export function buildSimulatorModel(
       layoutFile: lf.path,
       sourceFile: lf.path,
       basis: "observation",
+      backgroundColor: rootBackground && rootBackground !== "transparent" ? rootBackground : undefined,
       widgets,
       lifecycleMethods: [],
       relatedFiles: [lf.path],
@@ -466,13 +782,30 @@ export function buildSimulatorModel(
     });
   }
 
+  const engineNote =
+    engineHint === "flutter"
+      ? "APK ini terdeteksi menggunakan Flutter (UI dikompilasi ke libapp.so), sehingga ikon dan aset asli tetap ditampilkan, namun tampilan runtime pixel-persis memerlukan perangkat/emulator Android."
+      : engineHint === "unity"
+        ? "APK ini terdeteksi menggunakan Unity (UI/scene dirender secara native), sehingga ikon dan aset asli ditampilkan sementara simulasi layar mengikuti struktur Activity & aset."
+        : engineHint === "react-native"
+          ? "APK ini terdeteksi menggunakan React Native (UI berada di index.android.bundle), sehingga ikon, warna tema, dan aset asli ditampilkan bersama peta Activity."
+          : engineHint === "jetpack-compose"
+            ? "APK ini terindikasi menggunakan Jetpack Compose (UI ditulis di Kotlin/DEX tanpa XML layout tradisional). Ikon, warna tema, dan aset asli diekstrak langsung dari APK."
+            : engineHint === "webview" && webPreviewHtml
+              ? "Ditemukan halaman HTML asli di dalam arsip. Anda dapat beralih ke mode Tampilan HTML Asli (sandbox aman tanpa eksekusi skrip) atau Peta Interaktif."
+              : "Layar simulasi memuat ikon asli, warna tema (colors.xml/themes.xml), aset gambar drawable/mipmap, dan gaya widget langsung dari layout XML APK. Eksekusi bytecode penuh tetap memerlukan emulator/perangkat Android.";
+
   if (screens.length > 0) {
     linkNavigationTargets(screens);
     return {
       appName,
       packageName: manifest?.packageName ?? null,
       kind: "android",
-      note: "Simulasi interaktif ini direkonstruksi dari bukti statis APK (AndroidManifest.xml, layout XML, DEX, dan endpoint jaringan). Ini bukan emulator Android yang mengeksekusi bytecode secara langsung.",
+      engineHint,
+      note: engineNote,
+      theme,
+      assets,
+      webPreviewHtml,
       screens,
     };
   }
@@ -511,10 +844,14 @@ export function buildSimulatorModel(
     appName,
     packageName: manifest?.packageName ?? null,
     kind: screens.length > 0 ? "web" : "generic",
+    engineHint,
     note:
       screens.length > 0
-        ? "Simulasi interaktif ini dibangun dari struktur komponen/halaman UI yang ditemukan di arsip."
-        : "Belum ditemukan file Activity atau layout UI untuk disimulasikan secara interaktif.",
+        ? engineNote
+        : "Belum ditemukan file Activity, layout XML, atau halaman UI untuk disimulasikan secara interaktif.",
+    theme,
+    assets,
+    webPreviewHtml,
     screens,
   };
 }

@@ -252,7 +252,24 @@ export interface SessionSummary {
   network: StaticNetworkProfile;
   dynamicCapture: DynamicCaptureReport | null;
   simulator: SimulatorModel;
+  clonePlan?: CloneBlueprintAiPlan | null;
   limitations: string[];
+}
+
+export interface SimulatorAsset {
+  key: string;
+  path: string;
+  dataUrl: string;
+  kind: "icon" | "drawable" | "asset";
+}
+
+export interface SimulatorTheme {
+  primaryColor: string;
+  primaryDarkColor: string;
+  accentColor: string;
+  backgroundColor: string;
+  textColor: string;
+  appIconDataUrl?: string;
 }
 
 export interface SimulatorWidget {
@@ -269,6 +286,12 @@ export interface SimulatorWidget {
   linkedFiles: string[];
   networkEndpoints: string[];
   targetScreenId?: string;
+  imageDataUrl?: string;
+  textColor?: string;
+  backgroundColor?: string;
+  textSize?: string;
+  textBold?: boolean;
+  align?: "left" | "center" | "right";
 }
 
 export interface SimulatorScreen {
@@ -281,6 +304,7 @@ export interface SimulatorScreen {
   layoutFile?: string;
   sourceFile?: string;
   basis: EvidenceBasis;
+  backgroundColor?: string;
   widgets: SimulatorWidget[];
   lifecycleMethods: string[];
   relatedFiles: string[];
@@ -292,7 +316,11 @@ export interface SimulatorModel {
   appName: string;
   packageName: string | null;
   kind: "android" | "web" | "generic";
+  engineHint?: "native-xml" | "jetpack-compose" | "flutter" | "unity" | "react-native" | "webview" | "generic";
   note: string;
+  theme?: SimulatorTheme;
+  assets?: SimulatorAsset[];
+  webPreviewHtml?: string;
   screens: SimulatorScreen[];
 }
 
@@ -455,3 +483,54 @@ export interface GitHubReaExplanation {
   model: string;
 }
 
+export interface CloneProjectOptions {
+  appName: string;
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  minSdk: number;
+  targetSdk: number;
+  includeLayouts: boolean;
+  includeStrings: boolean;
+  includeApiStubs: boolean;
+  includePermissions: boolean;
+}
+
+export interface CloneGeneratedFile {
+  path: string;
+  language: "kotlin" | "xml" | "gradle" | "markdown" | "properties" | "json";
+  content: string;
+  description: string;
+  sizeBytes: number;
+}
+
+export interface CloneBlueprintAiPlan {
+  summary: string;
+  architectureSteps: string[];
+  moduleNotes: Array<{
+    module: string;
+    purpose: string;
+    sourceEvidence: string;
+  }>;
+  permissionsReview: string[];
+  caveats: string[];
+  generatedAt: string;
+  model: string;
+}
+
+export interface CloneProjectPreview {
+  options: CloneProjectOptions;
+  rootFolderName: string;
+  files: CloneGeneratedFile[];
+  summary: {
+    screenCount: number;
+    layoutCount: number;
+    stringCount: number;
+    endpointCount: number;
+    permissionCount: number;
+    totalFiles: number;
+    totalBytes: number;
+  };
+  warnings: string[];
+  aiPlan: CloneBlueprintAiPlan | null;
+}

@@ -1,8 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { configure, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
 import type {
   AnalysisStats,
   BinaryHeaderSummary,
+  CloneBlueprintAiPlan,
   DetectedFormat,
   DexSummary,
   DynamicCaptureReport,
@@ -28,12 +40,15 @@ import { buildSimulatorModel } from "./simulatorBuilder.js";
 
 configure({ useWebWorkers: false });
 
-const MAX_SESSIONS = 8;
-const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_SESSIONS = 12;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_ARCHIVE_ENTRIES = 2500;
 const MAX_SINGLE_ENTRY_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_EXTRACTED_BYTES = 200 * 1024 * 1024;
 const MAX_TEXT_PREVIEW_CHARS = 180_000;
+const MAX_PERSISTED_SESSION_CHARS = 60 * 1024 * 1024;
+const SESSION_STORE_DIR = join(tmpdir(), "rea-studio-sessions");
+const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface StoredFile extends FileEntryMeta {
   content: string;
@@ -61,16 +76,104 @@ export interface StoredSession {
   network: StaticNetworkProfile;
   dynamicCapture: DynamicCaptureReport | null;
   simulator: SimulatorModel;
+  clonePlan?: CloneBlueprintAiPlan | null;
   limitations: string[];
 }
 
 const sessions = new Map<string, StoredSession>();
+let storeLoaded = false;
+
+function ensureStoreDir(): void {
+  if (!existsSync(SESSION_STORE_DIR)) {
+    mkdirSync(SESSION_STORE_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function sessionFilePath(sessionId: string): string | null {
+  if (!SESSION_ID_PATTERN.test(sessionId)) return null;
+  return join(SESSION_STORE_DIR, `${sessionId}.json`);
+}
+
+function removeSessionFile(sessionId: string): void {
+  const filePath = sessionFilePath(sessionId);
+  if (!filePath) return;
+  try {
+    if (existsSync(filePath)) unlinkSync(filePath);
+  } catch {
+    return;
+  }
+}
+
+export function persistSession(session: StoredSession): void {
+  const filePath = sessionFilePath(session.sessionId);
+  if (!filePath) return;
+  try {
+    ensureStoreDir();
+    const { fileMap: _unused, ...serializable } = session;
+    const raw = JSON.stringify(serializable);
+    if (raw.length > MAX_PERSISTED_SESSION_CHARS) return;
+    const tempPath = `${filePath}.${randomUUID()}.tmp`;
+    writeFileSync(tempPath, raw, { encoding: "utf8", mode: 0o600 });
+    renameSync(tempPath, filePath);
+  } catch {
+    return;
+  }
+}
+
+function hydrateSessionFromDisk(sessionId: string): StoredSession | undefined {
+  const filePath = sessionFilePath(sessionId);
+  if (!filePath || !existsSync(filePath)) return undefined;
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as Omit<StoredSession, "fileMap">;
+    if (!parsed || typeof parsed.sessionId !== "string" || !Array.isArray(parsed.files)) {
+      removeSessionFile(sessionId);
+      return undefined;
+    }
+    if (Date.now() - Number(parsed.createdAt ?? 0) > SESSION_TTL_MS) {
+      removeSessionFile(sessionId);
+      return undefined;
+    }
+    const fileMap = new Map<string, StoredFile>();
+    for (const f of parsed.files) {
+      fileMap.set(f.path, f);
+    }
+    const hydrated: StoredSession = {
+      ...parsed,
+      fileMap,
+      dynamicCapture: parsed.dynamicCapture ?? null,
+    };
+    sessions.set(hydrated.sessionId, hydrated);
+    return hydrated;
+  } catch {
+    removeSessionFile(sessionId);
+    return undefined;
+  }
+}
+
+function loadStoredSessionsOnce(): void {
+  if (storeLoaded) return;
+  storeLoaded = true;
+  try {
+    if (!existsSync(SESSION_STORE_DIR)) return;
+    for (const entry of readdirSync(SESSION_STORE_DIR)) {
+      if (!entry.endsWith(".json")) continue;
+      const id = entry.slice(0, -5);
+      if (!SESSION_ID_PATTERN.test(id) || sessions.has(id)) continue;
+      hydrateSessionFromDisk(id);
+    }
+  } catch {
+    return;
+  }
+}
 
 function pruneSessions(): void {
+  loadStoredSessionsOnce();
   const now = Date.now();
   for (const [id, session] of sessions) {
     if (now - session.createdAt > SESSION_TTL_MS) {
       sessions.delete(id);
+      removeSessionFile(id);
     }
   }
   while (sessions.size > MAX_SESSIONS) {
@@ -82,8 +185,12 @@ function pruneSessions(): void {
         oldestId = id;
       }
     }
-    if (oldestId) sessions.delete(oldestId);
-    else break;
+    if (oldestId) {
+      sessions.delete(oldestId);
+      removeSessionFile(oldestId);
+    } else {
+      break;
+    }
   }
 }
 
@@ -684,7 +791,53 @@ export async function analyzeUploadedInputs(
   const limitations: string[] = [];
   const extractedFiles: StoredFile[] = [];
   const elfCandidates: Array<{ file: StoredFile; bytes: Uint8Array }> = [];
+  const imageAssets = new Map<string, string>();
+  let imageAssetsBytes = 0;
   const MAX_ELF_INSPECTIONS = 6;
+  const MAX_IMAGE_ASSETS = 48;
+  const MAX_SINGLE_IMAGE_BYTES = 220 * 1024;
+  const MAX_TOTAL_IMAGE_BYTES = 1_400_000;
+
+  const detectRasterImageMime = (bytes: Uint8Array): string | null => {
+    if (bytes.length < 12) return null;
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return "image/png";
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return "image/jpeg";
+    }
+    if (
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    ) {
+      return "image/webp";
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+      return "image/gif";
+    }
+    return null;
+  };
+
+  const maybeCollectImageAsset = (filePath: string, bytes: Uint8Array): void => {
+    if (imageAssets.size >= MAX_IMAGE_ASSETS) return;
+    if (bytes.length === 0 || bytes.length > MAX_SINGLE_IMAGE_BYTES) return;
+    if (imageAssetsBytes + bytes.length > MAX_TOTAL_IMAGE_BYTES) return;
+    const lower = filePath.toLowerCase();
+    if (
+      !lower.includes("res/mipmap") &&
+      !lower.includes("res/drawable") &&
+      !lower.includes("assets/") &&
+      !/icon|logo|launcher|splash|banner|img|image/.test(lower)
+    ) {
+      return;
+    }
+    const mime = detectRasterImageMime(bytes);
+    if (!mime) return;
+    const b64 = Buffer.from(bytes).toString("base64");
+    imageAssets.set(filePath, `data:${mime};base64,${b64}`);
+    imageAssetsBytes += bytes.length;
+  };
+
   const rootBytes = inputs[0].buffer;
   const firstFormat = detectFormat(inputs[0].relativePath, rootBytes);
   const hashDigest = sha256Hex(rootBytes);
@@ -737,6 +890,7 @@ export async function analyzeUploadedInputs(
           totalExtracted += data.length;
           const stored = processSingleEntry(entry.filename, data, entry.compressedSize);
           extractedFiles.push(stored);
+          maybeCollectImageAsset(stored.path, data);
           if (elfCandidates.length < MAX_ELF_INSPECTIONS && isElfBytes(data)) {
             elfCandidates.push({ file: stored, bytes: data });
           }
@@ -757,6 +911,7 @@ export async function analyzeUploadedInputs(
       }
       const stored = processSingleEntry(item.relativePath, data);
       extractedFiles.push(stored);
+      maybeCollectImageAsset(stored.path, data);
       if (elfCandidates.length < MAX_ELF_INSPECTIONS && isElfBytes(data)) {
         elfCandidates.push({ file: stored, bytes: data });
       }
@@ -842,6 +997,7 @@ export async function analyzeUploadedInputs(
     dexSummaries,
     extractedFiles,
     network,
+    imageAssets,
   );
 
   const session: StoredSession = {
@@ -866,16 +1022,19 @@ export async function analyzeUploadedInputs(
   };
 
   sessions.set(session.sessionId, session);
+  persistSession(session);
   return session;
 }
 
 export function getSession(sessionId: string): StoredSession | undefined {
   pruneSessions();
-  return sessions.get(sessionId);
+  return sessions.get(sessionId) ?? hydrateSessionFromDisk(sessionId);
 }
 
 export function deleteSession(sessionId: string): boolean {
-  return sessions.delete(sessionId);
+  const existed = sessions.delete(sessionId);
+  removeSessionFile(sessionId);
+  return existed;
 }
 
 export function listSessions(): Array<{
@@ -961,6 +1120,7 @@ export function toSessionSummary(session: StoredSession): SessionSummary {
     network: session.network,
     dynamicCapture: session.dynamicCapture,
     simulator: session.simulator,
+    clonePlan: session.clonePlan ?? null,
     limitations: session.limitations,
   };
 }

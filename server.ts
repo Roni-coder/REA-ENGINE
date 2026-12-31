@@ -8,11 +8,19 @@ import {
   getFileDetail,
   getSession,
   listSessions,
+  persistSession,
   searchSessionText,
   toSessionSummary,
 } from "./server/analyzer.js";
 import {
+  buildCloneProject,
+  buildCloneProjectZip,
+  CloneBuilderError,
+  validateCloneOptions,
+} from "./server/cloneBuilder.js";
+import {
   explainReaJsonWithAi,
+  generateAiClonePlan,
   generateAiNetworkAnalysis,
   generateAiWorkflow,
   searchCodeWithAi,
@@ -220,6 +228,7 @@ app.post(
         session.network,
       );
       session.dynamicCapture = report;
+      persistSession(session);
       res.status(201).json({ dynamicCapture: report });
     } catch (error) {
       const message =
@@ -236,6 +245,7 @@ app.delete("/api/sessions/:sessionId/network/capture", (req: Request, res: Respo
     return;
   }
   session.dynamicCapture = null;
+  persistSession(session);
   res.json({ removed: true });
 });
 
@@ -259,6 +269,54 @@ app.post("/api/sessions/:sessionId/ai/network", async (req: Request, res: Respon
   }
 });
 
+app.post("/api/sessions/:sessionId/clone/preview", (req: Request, res: Response) => {
+  const session = getSession(String(req.params.sessionId));
+  if (!session) {
+    res.status(404).json({ error: "Sesi analisis tidak ditemukan atau sudah kedaluwarsa." });
+    return;
+  }
+  try {
+    const preview = buildCloneProject(session, req.body?.options ?? req.body);
+    res.json({ preview });
+  } catch (error) {
+    sendRouteError(res, error, "Gagal menyusun pratinjau proyek clone.");
+  }
+});
+
+app.post("/api/sessions/:sessionId/clone/export", async (req: Request, res: Response) => {
+  const session = getSession(String(req.params.sessionId));
+  if (!session) {
+    res.status(404).json({ error: "Sesi analisis tidak ditemukan atau sudah kedaluwarsa." });
+    return;
+  }
+  try {
+    const { fileName, bytes } = await buildCloneProjectZip(session, req.body?.options ?? req.body);
+    const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+    res.setHeader("Content-Length", String(bytes.byteLength));
+    res.send(Buffer.from(bytes));
+  } catch (error) {
+    sendRouteError(res, error, "Gagal membuat arsip ZIP proyek clone.");
+  }
+});
+
+app.post("/api/sessions/:sessionId/clone/ai-plan", async (req: Request, res: Response) => {
+  const session = getSession(String(req.params.sessionId));
+  if (!session) {
+    res.status(404).json({ error: "Sesi analisis tidak ditemukan atau sudah kedaluwarsa." });
+    return;
+  }
+  try {
+    const options = validateCloneOptions(req.body?.options ?? req.body, session);
+    const clonePlan = await generateAiClonePlan(session, options);
+    const preview = buildCloneProject(session, options);
+    res.json({ clonePlan, preview });
+  } catch (error) {
+    sendRouteError(res, error, "Gagal menyusun blueprint rekonstruksi dengan AI.");
+  }
+});
+
 function readGitHubToken(req: Request): string {
   const headerToken = req.header("x-github-token");
   if (typeof headerToken === "string" && headerToken.trim().length > 0) {
@@ -273,7 +331,7 @@ function readGitHubToken(req: Request): string {
 
 function sendRouteError(res: Response, error: unknown, fallback: string): void {
   const status =
-    error instanceof GitHubRunnerError
+    error instanceof GitHubRunnerError || error instanceof CloneBuilderError
       ? error.status
       : typeof error === "object" && error !== null && "status" in error
         ? Number((error as { status?: unknown }).status)
