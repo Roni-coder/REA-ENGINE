@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, GitBranch, Loader2, Search, Trash2, Upload } from "lucide-react";
 import type {
   DynamicCaptureReport,
@@ -19,6 +19,7 @@ interface NetworkPanelProps {
   onUpdateNetwork: (network: StaticNetworkProfile) => void;
   onUpdateCapture: (capture: DynamicCaptureReport | null) => void;
   onOpenFile: (path: string) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 type NetworkSubTab = "static" | "dynamic" | "reconcile";
@@ -30,6 +31,7 @@ export function NetworkPanel({
   onUpdateNetwork,
   onUpdateCapture,
   onOpenFile,
+  onBusyChange,
 }: NetworkPanelProps) {
   const [subTab, setSubTab] = useState<NetworkSubTab>("static");
   const [endpointQuery, setEndpointQuery] = useState("");
@@ -44,6 +46,16 @@ export function NetworkPanel({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    onBusyChange?.(aiLoading || uploadingCapture);
+  }, [aiLoading, uploadingCapture, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   const safeLibraries = Array.isArray(network?.libraries) ? network.libraries : [];
   const safeEndpoints = Array.isArray(network?.endpoints) ? network.endpoints : [];

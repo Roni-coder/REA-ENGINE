@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Download, PanelLeft, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Download, Loader2, PanelLeft, Upload } from "lucide-react";
 import type { FileEntryDetail, SessionSummary } from "../shared/types";
 import {
   fetchFileDetail,
@@ -21,6 +21,15 @@ import { WorkflowPanel } from "./components/WorkflowPanel";
 
 type ActiveTab = "overview" | "inspector" | "workflow" | "network" | "ai" | "github";
 
+const SESSION_TABS: Array<[ActiveTab, string]> = [
+  ["overview", "Ringkasan"],
+  ["inspector", "Inspektor"],
+  ["workflow", "Alur Kerja"],
+  ["network", "Jaringan"],
+  ["ai", "Cari AI"],
+  ["github", "Engine REA"],
+];
+
 export default function App() {
   const [recentSessions, setRecentSessions] = useState<SessionListItem[]>([]);
   const [session, setSession] = useState<SessionSummary | null>(null);
@@ -38,8 +47,22 @@ export default function App() {
 
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiWorkflowError, setAiWorkflowError] = useState<string | null>(null);
+  const [networkBusy, setNetworkBusy] = useState(false);
+  const [aiSearchBusy, setAiSearchBusy] = useState(false);
+  const [githubBusy, setGithubBusy] = useState(false);
   const [aiInitialQuery, setAiInitialQuery] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const activeSessionIdRef = useRef<string | null>(null);
+  activeSessionIdRef.current = session?.sessionId ?? null;
+
+  const isTabBusy = (id: ActiveTab): boolean => {
+    if (id === "workflow") return isGeneratingAi;
+    if (id === "network") return networkBusy;
+    if (id === "ai") return aiSearchBusy;
+    if (id === "github") return githubBusy;
+    return false;
+  };
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -57,6 +80,7 @@ export default function App() {
   const openFile = useCallback(
     async (filePath: string, lineStart?: number, lineEnd?: number) => {
       if (!session) return;
+      const targetSessionId = session.sessionId;
       setSelectedPath(filePath);
       setHighlightLine(lineStart ?? null);
       setHighlightEndLine(lineEnd ?? lineStart ?? null);
@@ -65,13 +89,17 @@ export default function App() {
       setFileLoading(true);
       setFileError(null);
       try {
-        const detail = await fetchFileDetail(session.sessionId, filePath);
+        const detail = await fetchFileDetail(targetSessionId, filePath);
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setFileDetail(detail);
       } catch (err) {
+        if (activeSessionIdRef.current !== targetSessionId) return;
         setFileError(err instanceof Error ? err.message : "Gagal memuat file.");
         setFileDetail(null);
       } finally {
-        setFileLoading(false);
+        if (activeSessionIdRef.current === targetSessionId) {
+          setFileLoading(false);
+        }
       }
     },
     [session],
@@ -92,7 +120,10 @@ export default function App() {
       setFileDetail(null);
       setHighlightLine(null);
       setHighlightEndLine(null);
+      setIsGeneratingAi(false);
       setAiWorkflowError(null);
+      setNetworkBusy(false);
+      setAiSearchBusy(false);
       await refreshSessions();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Gagal menganalisis file yang diunggah.");
@@ -110,7 +141,10 @@ export default function App() {
       setTab("overview");
       setSelectedPath(null);
       setFileDetail(null);
+      setIsGeneratingAi(false);
       setAiWorkflowError(null);
+      setNetworkBusy(false);
+      setAiSearchBusy(false);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Sesi tidak dapat dibuka.");
       await refreshSessions();
@@ -123,30 +157,49 @@ export default function App() {
     await removeSession(sessionId);
     if (session?.sessionId === sessionId) {
       setSession(null);
+      setIsGeneratingAi(false);
+      setAiWorkflowError(null);
+      setNetworkBusy(false);
+      setAiSearchBusy(false);
     }
     await refreshSessions();
   };
 
   const handleGenerateAiWorkflow = async () => {
     if (!session) return;
+    const targetSessionId = session.sessionId;
     setIsGeneratingAi(true);
     setAiWorkflowError(null);
     try {
-      const workflow = await requestAiWorkflow(session.sessionId);
-      setSession((prev) => (prev ? { ...prev, workflow } : prev));
+      const workflow = await requestAiWorkflow(targetSessionId);
+      setSession((prev) =>
+        prev && prev.sessionId === targetSessionId ? { ...prev, workflow } : prev,
+      );
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setAiWorkflowError(
         err instanceof Error ? err.message : "Gagal menyusun alur kerja dengan AI.",
       );
     } finally {
-      setIsGeneratingAi(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setIsGeneratingAi(false);
+      }
     }
   };
 
-  const handleAskAiAboutFile = (filePath: string) => {
-    setAiInitialQuery(`Jelaskan fungsi file ${filePath}, perannya dalam alur kerja, dan bagian yang aman diubah.`);
+  const handleAskAiAboutFile = useCallback((filePath: string) => {
+    setAiInitialQuery(
+      `Jelaskan fungsi file ${filePath}, perannya dalam alur kerja, dan bagian yang aman diubah.`,
+    );
     setTab("ai");
-  };
+  }, []);
+
+  const clearInitialQuery = useCallback(() => {
+    setAiInitialQuery(null);
+  }, []);
+
+  const showUpload = !session && standaloneMode === "upload";
+  const showGithub = (!session && standaloneMode === "github") || (Boolean(session) && tab === "github");
 
   return (
     <div className="flex h-full flex-col bg-slate-50">
@@ -165,29 +218,29 @@ export default function App() {
         {session ? (
           <>
             <nav className="hidden items-center gap-6 md:flex">
-              {(
-                [
-                  ["overview", "Ringkasan"],
-                  ["inspector", "Inspektor"],
-                  ["workflow", "Alur Kerja"],
-                  ["network", "Jaringan"],
-                  ["ai", "Cari AI"],
-                  ["github", "Engine REA"],
-                ] as Array<[ActiveTab, string]>
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`cursor-pointer border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    tab === id
-                      ? "border-blue-700 text-blue-700"
-                      : "border-transparent text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              {SESSION_TABS.map(([id, label]) => {
+                const busy = isTabBusy(id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTab(id)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      tab === id
+                        ? "border-blue-700 text-blue-700"
+                        : "border-transparent text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {busy && (
+                      <Loader2
+                        aria-label="AI sedang berjalan"
+                        className="h-3.5 w-3.5 animate-spin text-blue-600"
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </nav>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -208,7 +261,10 @@ export default function App() {
               </a>
               <button
                 type="button"
-                onClick={() => setSession(null)}
+                onClick={() => {
+                  setSession(null);
+                  setStandaloneMode("upload");
+                }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
               >
                 <Upload className="h-3.5 w-3.5" />
@@ -232,13 +288,19 @@ export default function App() {
             <button
               type="button"
               onClick={() => setStandaloneMode("github")}
-              className={`cursor-pointer border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex cursor-pointer items-center gap-1.5 border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                 standaloneMode === "github"
                   ? "border-blue-700 text-blue-700"
                   : "border-transparent text-slate-600 hover:text-slate-900"
               }`}
             >
-              Engine REA (GitHub Actions)
+              <span>Engine REA (GitHub Actions)</span>
+              {githubBusy && (
+                <Loader2
+                  aria-label="Proses sedang berjalan"
+                  className="h-3.5 w-3.5 animate-spin text-blue-600"
+                />
+              )}
             </button>
           </nav>
         )}
@@ -246,50 +308,37 @@ export default function App() {
 
       {session && (
         <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-1.5 md:hidden">
-          {(
-            [
-              ["overview", "Ringkasan"],
-              ["inspector", "Inspektor"],
-              ["workflow", "Alur Kerja"],
-              ["network", "Jaringan"],
-              ["ai", "Cari AI"],
-              ["github", "Engine REA"],
-            ] as Array<[ActiveTab, string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-                tab === id ? "bg-blue-700 text-white" : "text-slate-600"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+          {SESSION_TABS.map(([id, label]) => {
+            const busy = isTabBusy(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  tab === id ? "bg-blue-700 text-white" : "text-slate-600"
+                }`}
+              >
+                <span>{label}</span>
+                {busy && (
+                  <Loader2
+                    aria-label="AI sedang berjalan"
+                    className={`h-3 w-3 animate-spin ${tab === id ? "text-white" : "text-blue-600"}`}
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {!session ? (
-        <div className="flex flex-1 flex-col overflow-y-auto">
-          {standaloneMode === "github" ? (
-            <GitHubEnginePanel />
-          ) : (
-            <UploadScreen
-              isUploading={isUploading}
-              error={uploadError}
-              recentSessions={recentSessions}
-              onUpload={handleUpload}
-              onOpenSession={handleOpenSession}
-              onDeleteSession={handleDeleteSession}
-            />
-          )}
-        </div>
-      ) : (
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {session && (
           <div
             className={`${
-              sidebarOpen ? "fixed inset-y-14 left-0 z-30 flex shadow-xl lg:static lg:shadow-none" : "hidden lg:flex"
+              sidebarOpen
+                ? "fixed inset-y-14 left-0 z-30 flex shadow-xl lg:static lg:shadow-none"
+                : "hidden lg:flex"
             }`}
           >
             <FileSidebar
@@ -299,26 +348,43 @@ export default function App() {
               onSelectFile={(path, line) => void openFile(path, line)}
             />
           </div>
+        )}
 
-          {sidebarOpen && (
-            <button
-              type="button"
-              aria-label="Tutup panel file"
-              onClick={() => setSidebarOpen(false)}
-              className="fixed inset-0 top-14 z-20 bg-slate-900/20 lg:hidden"
-            />
-          )}
+        {session && sidebarOpen && (
+          <button
+            type="button"
+            aria-label="Tutup panel file"
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 top-14 z-20 bg-slate-900/20 lg:hidden"
+          />
+        )}
 
-          <main className="min-w-0 flex-1 overflow-y-auto bg-slate-50">
-            {tab === "overview" && (
+        <div className={showUpload ? "flex flex-1 flex-col overflow-y-auto" : "hidden"}>
+          <UploadScreen
+            isUploading={isUploading}
+            error={uploadError}
+            recentSessions={recentSessions}
+            onUpload={handleUpload}
+            onOpenSession={handleOpenSession}
+            onDeleteSession={handleDeleteSession}
+          />
+        </div>
+
+        {session && (
+          <main
+            key={session.sessionId}
+            className={tab === "github" ? "hidden" : "min-w-0 flex-1 overflow-y-auto bg-slate-50"}
+          >
+            <div className={tab === "overview" ? "block" : "hidden"}>
               <OverviewPanel
                 session={session}
                 onOpenFile={(path) => void openFile(path)}
                 onGoToWorkflow={() => setTab("workflow")}
                 onGoToAiSearch={() => setTab("ai")}
               />
-            )}
-            {tab === "inspector" && (
+            </div>
+
+            <div className={tab === "inspector" ? "h-full" : "hidden"}>
               <FileInspector
                 detail={fileDetail}
                 loading={fileLoading}
@@ -327,45 +393,63 @@ export default function App() {
                 highlightEndLine={highlightEndLine}
                 onAskAiAboutFile={handleAskAiAboutFile}
               />
-            )}
-            {tab === "workflow" && (
+            </div>
+
+            <div className={tab === "workflow" ? "block" : "hidden"}>
               <WorkflowPanel
                 workflow={session.workflow}
                 isGeneratingAi={isGeneratingAi}
                 aiError={aiWorkflowError}
+                isActive={tab === "workflow"}
                 onGenerateAiWorkflow={() => void handleGenerateAiWorkflow()}
                 onOpenFile={(path) => void openFile(path)}
               />
-            )}
-            {tab === "network" && (
+            </div>
+
+            <div className={tab === "network" ? "block" : "hidden"}>
               <NetworkPanel
                 sessionId={session.sessionId}
                 network={session.network}
                 dynamicCapture={session.dynamicCapture ?? null}
-                onUpdateNetwork={(network) =>
-                  setSession((prev) => (prev ? { ...prev, network } : prev))
-                }
-                onUpdateCapture={(dynamicCapture) =>
-                  setSession((prev) => (prev ? { ...prev, dynamicCapture } : prev))
-                }
+                onUpdateNetwork={(network) => {
+                  const targetSessionId = session.sessionId;
+                  setSession((prev) =>
+                    prev && prev.sessionId === targetSessionId ? { ...prev, network } : prev,
+                  );
+                }}
+                onUpdateCapture={(dynamicCapture) => {
+                  const targetSessionId = session.sessionId;
+                  setSession((prev) =>
+                    prev && prev.sessionId === targetSessionId
+                      ? { ...prev, dynamicCapture }
+                      : prev,
+                  );
+                }}
                 onOpenFile={(path) => void openFile(path)}
+                onBusyChange={setNetworkBusy}
               />
-            )}
-            {tab === "ai" && (
+            </div>
+
+            <div className={tab === "ai" ? "block" : "hidden"}>
               <AiFinderPanel
                 sessionId={session.sessionId}
                 isAndroidPackage={session.primaryFormat.isAndroidPackage || Boolean(session.manifest)}
                 initialQuery={aiInitialQuery}
-                onClearInitialQuery={() => setAiInitialQuery(null)}
+                onClearInitialQuery={clearInitialQuery}
                 onOpenFileAtLine={(path, lineStart, lineEnd) =>
                   void openFile(path, lineStart, lineEnd)
                 }
+                onBusyChange={setAiSearchBusy}
               />
-            )}
-            {tab === "github" && <GitHubEnginePanel />}
+            </div>
           </main>
+        )}
+
+        <div className={showGithub ? "min-w-0 flex-1 overflow-y-auto bg-slate-50" : "hidden"}>
+          <GitHubEnginePanel onBusyChange={setGithubBusy} />
         </div>
-      )}
+      </div>
     </div>
   );
 }
+

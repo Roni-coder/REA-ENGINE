@@ -400,6 +400,175 @@ export function FileInspector({
               )}
             </dl>
 
+            {detail.nativeInspection && (
+              <div className="space-y-6">
+                <div className="border-t border-slate-200 pt-5">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Analisis Native ({detail.nativeInspection.toolSummary})
+                  </h3>
+                  {detail.nativeInspection.soname && (
+                    <p className="mt-1 font-mono text-xs text-slate-600">
+                      SONAME: {detail.nativeInspection.soname}
+                    </p>
+                  )}
+                  {detail.nativeInspection.warnings.length > 0 && (
+                    <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      {detail.nativeInspection.warnings.join(" ")}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      Library Dependensi / DT_NEEDED ({detail.nativeInspection.neededLibraries.length})
+                    </h4>
+                    <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                      {detail.nativeInspection.neededLibraries.length === 0 ? (
+                        <p className="px-4 py-3 text-xs text-slate-500">
+                          Tidak ada dependensi shared library tercatat.
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-slate-100">
+                          {detail.nativeInspection.neededLibraries.map((lib) => (
+                            <li key={lib} className="px-4 py-1.5 font-mono text-xs text-slate-800">
+                              {lib}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      Simbol JNI ({detail.nativeInspection.jniSymbols.length})
+                    </h4>
+                    <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                      {detail.nativeInspection.jniSymbols.length === 0 ? (
+                        <p className="px-4 py-3 text-xs text-slate-500">
+                          Tidak ditemukan simbol Java_* atau JNI_OnLoad.
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-slate-100">
+                          {detail.nativeInspection.jniSymbols.map((sym) => (
+                            <li
+                              key={sym}
+                              className="px-4 py-1.5 font-mono text-xs font-medium text-blue-800 break-all"
+                            >
+                              {sym}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {detail.nativeInspection.sections.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      Section ELF ({detail.nativeInspection.sections.length})
+                    </h4>
+                    <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">
+                      <table className="w-full text-left font-mono text-xs">
+                        <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Nama</th>
+                            <th className="px-3 py-2 font-medium">Tipe</th>
+                            <th className="px-3 py-2 font-medium">Flags</th>
+                            <th className="px-3 py-2 text-right font-medium">Ukuran</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {detail.nativeInspection.sections.map((sec, idx) => (
+                            <tr key={`${sec.name}-${idx}`}>
+                              <td className="px-3 py-1.5 font-medium text-slate-900">{sec.name}</td>
+                              <td className="px-3 py-1.5 text-slate-600">{sec.type}</td>
+                              <td className="px-3 py-1.5 text-slate-600">{sec.flags}</td>
+                              <td className="px-3 py-1.5 text-right text-slate-800 tabular-nums">
+                                {sec.size}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {detail.nativeInspection.symbols.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      Simbol Dinamis Terbaca ({detail.nativeInspection.symbols.length})
+                    </h4>
+                    <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">
+                      <table className="w-full text-left font-mono text-xs">
+                        <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Simbol</th>
+                            <th className="px-3 py-2 font-medium">Tipe</th>
+                            <th className="px-3 py-2 font-medium">Bind</th>
+                            <th className="px-3 py-2 text-right font-medium">Ukuran</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {detail.nativeInspection.symbols.map((sym, idx) => (
+                            <tr key={`${sym.name}-${idx}`}>
+                              <td
+                                className={`px-3 py-1.5 break-all ${
+                                  sym.isJni ? "font-semibold text-blue-800" : "text-slate-800"
+                                }`}
+                              >
+                                {sym.name}
+                              </td>
+                              <td className="px-3 py-1.5 text-slate-600">{sym.type}</td>
+                              <td className="px-3 py-1.5 text-slate-600">{sym.bind}</td>
+                              <td className="px-3 py-1.5 text-right text-slate-700 tabular-nums">
+                                {sym.size}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <h4 className="text-xs font-semibold text-slate-900">Disassembly (objdump)</h4>
+                  <p className="mt-1 text-xs text-slate-600">
+                    {detail.nativeInspection.disassemblyNote}
+                  </p>
+                  {detail.nativeInspection.disassemblyPreview && (
+                    <pre className="mt-2 max-h-72 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-4 text-xs leading-5 text-slate-100">
+                      {detail.nativeInspection.disassemblyPreview}
+                    </pre>
+                  )}
+                </div>
+
+                {detail.nativeInspection.strings.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      String Native Prioritas ({detail.nativeInspection.strings.length})
+                    </h4>
+                    <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                      <ul className="divide-y divide-slate-100">
+                        {detail.nativeInspection.strings.map((s, idx) => (
+                          <li
+                            key={idx}
+                            className="px-4 py-1.5 font-mono text-xs text-slate-700 break-all"
+                          >
+                            {s}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <h3 className="text-sm font-semibold text-slate-900">Pratinjau Hex (512 byte pertama)</h3>
               <pre className="mt-2 overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-4 text-xs leading-6 text-slate-100">
@@ -407,7 +576,7 @@ export function FileInspector({
               </pre>
             </div>
 
-            {detail.binaryHeader.extractedStrings.length > 0 && (
+            {!detail.nativeInspection && detail.binaryHeader.extractedStrings.length > 0 && (
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
                   String Terbaca ({detail.binaryHeader.extractedStrings.length})

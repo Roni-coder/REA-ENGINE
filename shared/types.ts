@@ -114,6 +114,34 @@ export interface BinaryHeaderSummary {
   extractedStrings: string[];
 }
 
+export interface NativeElfSection {
+  name: string;
+  type: string;
+  size: string;
+  flags: string;
+}
+
+export interface NativeElfSymbol {
+  name: string;
+  type: string;
+  bind: string;
+  size: string;
+  isJni: boolean;
+}
+
+export interface NativeToolInspection {
+  toolSummary: string;
+  neededLibraries: string[];
+  soname: string | null;
+  sections: NativeElfSection[];
+  symbols: NativeElfSymbol[];
+  jniSymbols: string[];
+  strings: string[];
+  disassemblyPreview: string;
+  disassemblyNote: string;
+  warnings: string[];
+}
+
 export interface FileEntryMeta {
   id: string;
   path: string;
@@ -136,6 +164,7 @@ export interface FileEntryMeta {
 export interface FileEntryDetail extends FileEntryMeta {
   content: string;
   binaryHeader?: BinaryHeaderSummary;
+  nativeInspection?: NativeToolInspection;
   manifest?: ManifestSummary;
   dexOverview?: Omit<DexSummary, "classes"> & {
     sampleClasses: DexClassInfo[];

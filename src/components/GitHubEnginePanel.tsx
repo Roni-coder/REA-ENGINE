@@ -49,29 +49,35 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
-
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Apktool dan JADX
+        run: |
+          mkdir -p tools work out
+          curl -fsSL -o tools/apktool.jar "https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.9.3.jar"
+          printf '#!/usr/bin/env bash\nexec java -Xmx2g -jar "$(dirname "$0")/apktool.jar" "$@"\n' > tools/apktool
+          chmod +x tools/apktool
+          curl -fsSL -o tools/jadx.zip "https://github.com/skylot/jadx/releases/download/v1.5.0/jadx-1.5.0.zip"
+          unzip -q tools/jadx.zip -d tools/jadx && chmod +x tools/jadx/bin/jadx
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+          echo "$PWD/tools/jadx/bin" >> "$GITHUB_PATH"
       - name: Download APK
         env:
           APK_URL: \${{ inputs.apk_url }}
         run: |
-          if [[ ! "$APK_URL" =~ ^https?:// ]]; then
-            echo "URL APK harus menggunakan skema http:// atau https://"
-            exit 1
-          fi
+          [[ "$APK_URL" =~ ^https?:// ]] || exit 1
           curl -fsSL --max-filesize 209715200 -o target.apk "$APK_URL"
-
-      - name: Jalankan REA
+      - name: Jalankan REA CLI, Apktool, dan JADX
         run: |
-          mkdir -p out
-          npx -y rea-agents@latest inspect-artifact target.apk --json > out/rea-result.json
-
+          npx -y rea-agents@latest inspect-artifact target.apk --json > out/rea-result.json || echo '{}' > out/rea-result.json
+          apktool d -f -o work/apktool target.apk || true
+          jadx -d work/jadx --no-res --deobf target.apk || true
       - name: Upload hasil analisis
         uses: actions/upload-artifact@v4
         with:
@@ -103,7 +109,11 @@ function formatRunDate(iso: string): string {
   });
 }
 
-export function GitHubEnginePanel() {
+interface GitHubEnginePanelProps {
+  onBusyChange?: (busy: boolean) => void;
+}
+
+export function GitHubEnginePanel({ onBusyChange }: GitHubEnginePanelProps) {
   const [owner, setOwner] = useState("Roni-coder");
   const [repo, setRepo] = useState("REA-ENGINE");
   const [workflow, setWorkflow] = useState("rea-analyze.yml");
@@ -132,6 +142,16 @@ export function GitHubEnginePanel() {
   const [guideOpen, setGuideOpen] = useState(false);
   const [copiedYaml, setCopiedYaml] = useState(false);
   const localJsonInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    onBusyChange?.(explaining || dispatching || loadingRuns || extractingId !== null);
+  }, [explaining, dispatching, loadingRuns, extractingId, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   useEffect(() => {
     try {

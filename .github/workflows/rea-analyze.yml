@@ -23,6 +23,27 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Apktool dan JADX
+        run: |
+          mkdir -p tools work out
+          curl -fsSL -o tools/apktool.jar "https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.9.3.jar"
+          cat <<'EOF' > tools/apktool
+          #!/usr/bin/env bash
+          exec java -Xmx2g -jar "$(dirname "$0")/apktool.jar" "$@"
+          EOF
+          chmod +x tools/apktool
+          curl -fsSL -o tools/jadx.zip "https://github.com/skylot/jadx/releases/download/v1.5.0/jadx-1.5.0.zip"
+          unzip -q tools/jadx.zip -d tools/jadx
+          chmod +x tools/jadx/bin/jadx
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+          echo "$PWD/tools/jadx/bin" >> "$GITHUB_PATH"
+
       - name: Download APK
         env:
           APK_URL: ${{ inputs.apk_url }}
@@ -33,10 +54,137 @@ jobs:
           fi
           curl -fsSL --max-filesize 209715200 -o target.apk "$APK_URL"
 
-      - name: Jalankan REA
+      - name: Jalankan REA CLI
         run: |
-          mkdir -p out
-          npx -y rea-agents@latest inspect-artifact target.apk --json > out/rea-result.json
+          npx -y rea-agents@latest inspect-artifact target.apk --json > work/rea-cli.json || echo '{}' > work/rea-cli.json
+
+      - name: Dekompilasi dengan Apktool
+        run: |
+          apktool d -f -o work/apktool target.apk || true
+
+      - name: Dekompilasi Java dengan JADX
+        run: |
+          jadx -d work/jadx --no-res --deobf target.apk || true
+
+      - name: Rangkum hasil menjadi JSON
+        run: |
+          node <<'EOF'
+          const fs = require("fs");
+          const path = require("path");
+          const { execFileSync } = require("child_process");
+
+          function walk(dir, limit = 5000, out = []) {
+            if (!fs.existsSync(dir) || out.length >= limit) return out;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (out.length >= limit) break;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full, limit, out);
+              else out.push(full);
+            }
+            return out;
+          }
+
+          let rea = {};
+          try {
+            rea = JSON.parse(fs.readFileSync("work/rea-cli.json", "utf8"));
+          } catch {
+            rea = { note: "rea-cli output tidak berbentuk JSON valid" };
+          }
+
+          const manifestPath = "work/apktool/AndroidManifest.xml";
+          const manifestXml = fs.existsSync(manifestPath)
+            ? fs.readFileSync(manifestPath, "utf8").slice(0, 12000)
+            : "";
+          const apktoolFiles = walk("work/apktool", 6000);
+          const smaliFiles = apktoolFiles.filter((f) => f.endsWith(".smali"));
+          const resFiles = apktoolFiles.filter((f) => f.includes(`${path.sep}res${path.sep}`));
+
+          const jadxRoot = "work/jadx/sources";
+          const javaFiles = walk(jadxRoot, 6000).filter((f) => f.endsWith(".java"));
+          const pkgCounts = new Map();
+          const urlSet = new Set();
+          const libSet = new Set();
+          const libPatterns = [
+            ["OkHttp", /okhttp3|OkHttpClient/],
+            ["Retrofit", /retrofit2/],
+            ["Volley", /com\.android\.volley/],
+            ["WebSocket", /WebSocket|socket\.io/i],
+            ["HttpURLConnection", /HttpURLConnection/],
+            ["gRPC", /io\.grpc/],
+            ["Firebase", /com\.google\.firebase/],
+          ];
+          const keySnippets = [];
+
+          for (const f of javaFiles) {
+            const rel = path.relative(jadxRoot, f).replaceAll("\\", "/");
+            const pkg = rel.includes("/") ? rel.split("/").slice(0, -1).join(".") : "(default)";
+            pkgCounts.set(pkg, (pkgCounts.get(pkg) || 0) + 1);
+            let txt = "";
+            try {
+              const stat = fs.statSync(f);
+              if (stat.size <= 250000) txt = fs.readFileSync(f, "utf8");
+            } catch {
+              continue;
+            }
+            if (!txt) continue;
+            for (const m of txt.matchAll(/https?:\/\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]{4,140}/g)) {
+              if (urlSet.size < 120) urlSet.add(m[0].replace(/[),.;'"]+$/, ""));
+            }
+            for (const [name, re] of libPatterns) {
+              if (re.test(txt)) libSet.add(name);
+            }
+            if (
+              keySnippets.length < 10 &&
+              /(?:activity|api|service|client|network|retrofit|okhttp|repo|auth|login)/i.test(rel) &&
+              !rel.startsWith("androidx/") &&
+              !rel.startsWith("kotlin/")
+            ) {
+              keySnippets.push({ path: rel, preview: txt.slice(0, 1500) });
+            }
+          }
+
+          const soFiles = apktoolFiles.filter((f) => f.endsWith(".so")).slice(0, 20);
+          const nativeLibs = soFiles.map((f) => {
+            const rel = path.relative("work/apktool", f).replaceAll("\\", "/");
+            let needed = [];
+            let jni = [];
+            try {
+              const dyn = execFileSync("readelf", ["-d", "-W", f], { encoding: "utf8", timeout: 5000 });
+              needed = [...dyn.matchAll(/\(NEEDED\)\s+Shared library:\s*\[([^\]]+)\]/g)].map((m) => m[1]).slice(0, 20);
+            } catch {}
+            try {
+              const syms = execFileSync("readelf", ["--dyn-syms", "-W", f], { encoding: "utf8", timeout: 5000 });
+              jni = [...syms.matchAll(/\s(Java_[A-Za-z0-9_]+|JNI_OnLoad)/g)].map((m) => m[1]).slice(0, 30);
+            } catch {}
+            return { path: rel, neededLibraries: [...new Set(needed)], jniSymbols: [...new Set(jni)] };
+          });
+
+          const topPackages = [...pkgCounts.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 25)
+            .map(([name, files]) => ({ name, files }));
+
+          const result = {
+            generatedAt: new Date().toISOString(),
+            tools: ["rea-agents", "apktool-2.9.3", "jadx-1.5.0", "readelf"],
+            rea,
+            apktool: {
+              manifestXml,
+              smaliCount: smaliFiles.length,
+              resourceCount: resFiles.length,
+            },
+            jadx: {
+              javaFileCount: javaFiles.length,
+              topPackages,
+              networkLibraries: [...libSet],
+              urls: [...urlSet],
+              keyJavaFiles: keySnippets,
+            },
+            nativeLibs,
+          };
+
+          fs.writeFileSync("out/rea-result.json", JSON.stringify(result, null, 2));
+          EOF
 
       - name: Upload hasil analisis
         uses: actions/upload-artifact@v4

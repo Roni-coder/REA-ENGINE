@@ -573,7 +573,7 @@ export async function explainReaJsonWithAi(
       model: DEFAULT_MODEL,
       store: false,
       system_instruction:
-        "Anda adalah analis arsitektur REA. Jelaskan hasil JSON keluaran REA CLI dalam Bahasa Indonesia yang jelas, ringkas, dan mudah dipahami non-developer maupun developer. Pisahkan fakta yang terlihat langsung di JSON dari dugaan/kesimpulan, dan jangan mengarang temuan yang tidak ada.",
+        "Anda adalah analis arsitektur REA. Jelaskan hasil JSON keluaran REA CLI (termasuk hasil Apktool, dekompilasi Java JADX, library jaringan, URL/endpoint, dan nativeLibs readelf jika ada) dalam Bahasa Indonesia yang jelas, ringkas, dan mudah dipahami non-developer maupun developer. Pisahkan fakta yang terlihat langsung di JSON dari dugaan/kesimpulan, dan jangan mengarang temuan yang tidak ada.",
       input: `Sumber hasil: ${sourceLabel}\n\nIsi JSON hasil analisis REA:\n${clipped}`,
       generation_config: { thinking_level: "low" },
       response_format: {

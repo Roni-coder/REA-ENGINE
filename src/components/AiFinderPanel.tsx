@@ -10,6 +10,7 @@ interface AiFinderPanelProps {
   initialQuery: string | null;
   onClearInitialQuery: () => void;
   onOpenFileAtLine: (path: string, lineStart: number, lineEnd: number) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export function AiFinderPanel({
@@ -18,6 +19,7 @@ export function AiFinderPanel({
   initialQuery,
   onClearInitialQuery,
   onOpenFileAtLine,
+  onBusyChange,
 }: AiFinderPanelProps) {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
@@ -55,6 +57,16 @@ export function AiFinderPanel({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    onBusyChange?.(loading);
+  }, [loading, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   useEffect(() => {
     if (initialQuery) {

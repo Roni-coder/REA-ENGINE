@@ -10,6 +10,7 @@ import type {
   FileEntryDetail,
   FileEntryMeta,
   ManifestSummary,
+  NativeToolInspection,
   SessionSummary,
   StaticNetworkProfile,
   TextSearchResult,
@@ -20,6 +21,7 @@ import type {
 import { decodeBinaryAxml, isBinaryAxml, parsePlainXmlManifest } from "./axml.js";
 import { detectFormat, inspectBinaryHeader } from "./binary.js";
 import { isDexFile, parseDex, renderDexOutline } from "./dex.js";
+import { inspectElfWithSystemTools, isElfBytes } from "./nativeTools.js";
 import { buildStaticNetworkProfile } from "./networkAnalyzer.js";
 
 configure({ useWebWorkers: false });
@@ -34,6 +36,7 @@ const MAX_TEXT_PREVIEW_CHARS = 180_000;
 export interface StoredFile extends FileEntryMeta {
   content: string;
   binaryHeader?: BinaryHeaderSummary;
+  nativeInspection?: NativeToolInspection;
   manifest?: ManifestSummary;
   dexSummary?: DexSummary;
 }
@@ -664,6 +667,8 @@ export async function analyzeUploadedInputs(
 
   const limitations: string[] = [];
   const extractedFiles: StoredFile[] = [];
+  const elfCandidates: Array<{ file: StoredFile; bytes: Uint8Array }> = [];
+  const MAX_ELF_INSPECTIONS = 6;
   const rootBytes = inputs[0].buffer;
   const firstFormat = detectFormat(inputs[0].relativePath, rootBytes);
   const hashDigest = sha256Hex(rootBytes);
@@ -714,7 +719,11 @@ export async function analyzeUploadedInputs(
         try {
           const data = await entry.getData!(new Uint8ArrayWriter());
           totalExtracted += data.length;
-          extractedFiles.push(processSingleEntry(entry.filename, data, entry.compressedSize));
+          const stored = processSingleEntry(entry.filename, data, entry.compressedSize);
+          extractedFiles.push(stored);
+          if (elfCandidates.length < MAX_ELF_INSPECTIONS && isElfBytes(data)) {
+            elfCandidates.push({ file: stored, bytes: data });
+          }
         } catch {
           limitations.push(`Sebagian entry arsip tidak dapat diekstrak: ${entry.filename}`);
         }
@@ -730,7 +739,27 @@ export async function analyzeUploadedInputs(
         limitations.push("Batas total pembacaan (200 MB) tercapai.");
         break;
       }
-      extractedFiles.push(processSingleEntry(item.relativePath, data));
+      const stored = processSingleEntry(item.relativePath, data);
+      extractedFiles.push(stored);
+      if (elfCandidates.length < MAX_ELF_INSPECTIONS && isElfBytes(data)) {
+        elfCandidates.push({ file: stored, bytes: data });
+      }
+    }
+  }
+
+  for (const candidate of elfCandidates) {
+    try {
+      const inspection = await inspectElfWithSystemTools(candidate.bytes);
+      if (inspection) {
+        candidate.file.nativeInspection = inspection;
+        for (const s of inspection.strings) {
+          if (/^(?:https?|wss?):\/\//i.test(s) && !candidate.file.urls.includes(s)) {
+            candidate.file.urls.push(s);
+          }
+        }
+      }
+    } catch {
+      limitations.push(`Inspeksi readelf/objdump dilewati untuk ${candidate.file.path}.`);
     }
   }
 
@@ -752,7 +781,7 @@ export async function analyzeUploadedInputs(
 
   if (firstFormat.isAndroidPackage && dexSummaries.length > 0) {
     limitations.push(
-      "Dekompilasi Java penuh (JADX/Ghidra) tidak tersedia di container web ini; backend mengekstrak struktur DEX nyata (paket, kelas, field, metode, string, URL) dan mendekode AndroidManifest.xml biner.",
+      "Untuk dekompilasi Java/Smali penuh (JADX & Apktool), jalankan tab Engine REA (GitHub Actions). Di backend web ini, analisis APK mencakup ekstraksi struktur DEX, dekode AndroidManifest.xml biner, serta inspeksi ELF/native menggunakan readelf, objdump, dan strings.",
     );
   }
 
@@ -933,6 +962,7 @@ export function getFileDetail(session: StoredSession, filePath: string): FileEnt
     urls: file.urls,
     content: file.content,
     binaryHeader: file.binaryHeader,
+    nativeInspection: file.nativeInspection,
     manifest: file.manifest,
     dexOverview: file.dexSummary
       ? {

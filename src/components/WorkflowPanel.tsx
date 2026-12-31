@@ -7,6 +7,7 @@ interface WorkflowPanelProps {
   workflow: WorkflowMap;
   isGeneratingAi: boolean;
   aiError: string | null;
+  isActive?: boolean;
   onGenerateAiWorkflow: () => void;
   onOpenFile: (path: string) => void;
 }
@@ -32,6 +33,7 @@ export function WorkflowPanel({
   workflow,
   isGeneratingAi,
   aiError,
+  isActive = true,
   onGenerateAiWorkflow,
   onOpenFile,
 }: WorkflowPanelProps) {
@@ -100,7 +102,7 @@ export function WorkflowPanel({
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", updateLines);
     };
-  }, [workflow, selectedId]);
+  }, [workflow, selectedId, isActive]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-6 py-8">
