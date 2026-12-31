@@ -33,7 +33,7 @@
     }
     header h1 { margin: 0 0 4px; font-size: 1.4rem; color: var(--accent); }
     header p { margin: 0; font-size: 0.9rem; color: var(--muted); }
-    .container { max-width: 960px; margin: 0 auto; padding: 20px 16px; }
+    .container { max-width: 980px; margin: 0 auto; padding: 20px 16px; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -43,7 +43,7 @@
     }
     .card h2 { margin: 0 0 8px; font-size: 1.05rem; }
     .hint { margin: 0 0 12px; font-size: 0.85rem; color: var(--muted); }
-    input[type="file"], input[type="password"] {
+    input[type="file"], input[type="password"], select {
       width: 100%;
       padding: 10px;
       background: var(--card-2);
@@ -66,13 +66,21 @@
     }
     .btn.ai { background: var(--accent-2); color: #fff; }
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-    .status {
-      margin-top: 10px;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
+    .status { margin-top: 10px; font-size: 0.85rem; color: var(--muted); }
     .status.err { color: var(--danger); }
     .status.ok { color: var(--ok); }
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      background: #334155;
+      color: var(--text);
+      margin: 0 6px 6px 0;
+    }
+    .badge.info { background: rgba(56, 189, 248, 0.2); color: var(--accent); }
+    .badge.warn { background: rgba(251, 191, 36, 0.2); color: var(--warn); }
+    .badge.ok { background: rgba(52, 211, 153, 0.2); color: var(--ok); }
     pre {
       background: var(--card-2);
       border: 1px solid var(--border);
@@ -80,7 +88,7 @@
       padding: 12px;
       overflow-x: auto;
       max-height: 360px;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       white-space: pre-wrap;
       word-break: break-word;
     }
@@ -97,36 +105,54 @@
 <body>
   <header>
     <h1>REA APK Studio</h1>
-    <p>Upload APK &rarr; Analisis dengan REA &amp; JADX &rarr; Susun Workflow Mudah Dipahami dengan Gemini AI</p>
+    <p>Upload APK &rarr; REA + JADX + Manifest + Native (.so) &rarr; Susun Workflow Mudah Dipahami dengan Gemini AI</p>
   </header>
 
   <div class="container">
     <div class="card">
       <h2>1. Upload File APK</h2>
-      <p class="hint">File akan diproses di server sementara lalu dihapus otomatis setelah analisis selesai.</p>
+      <p class="hint">File diproses di server sementara lalu dihapus otomatis setelah analisis selesai.</p>
       <input type="file" id="apkFile" accept=".apk,.zip,.jar" />
       <button class="btn" id="analyzeBtn" onclick="analyzeApk()">Analisis dengan REA</button>
       <div class="status" id="analyzeStatus"></div>
     </div>
 
-    <div class="card" id="resultCard" style="display:none;">
-      <h2>2. Hasil Analisis REA &amp; JADX</h2>
-      <p class="hint" id="resultMeta"></p>
-      <pre id="resultJson"></pre>
+    <div class="card" id="summaryCard" style="display:none;">
+      <h2>2. Ringkasan Manifest, Engine &amp; Obfuscation</h2>
+      <div id="badges"></div>
+      <div id="manifestInfo" class="hint" style="margin-top:8px;"></div>
+    </div>
+
+    <div class="card" id="codeCard" style="display:none;">
+      <h2>3. Penjelajah Kode Java &amp; AndroidManifest</h2>
+      <p class="hint">Pilih cuplikan kode hasil dekompilasi JADX yang ingin Anda baca.</p>
+      <select id="codeSelect" onchange="renderSelectedCode()"></select>
+      <pre id="codeViewer" style="margin-top:10px;"></pre>
+    </div>
+
+    <div class="card" id="nativeCard" style="display:none;">
+      <h2>4. Library Native (.so)</h2>
+      <pre id="nativeViewer"></pre>
     </div>
 
     <div class="card" id="aiCard" style="display:none;">
-      <h2>3. Susun Workflow dengan Gemini AI</h2>
+      <h2>5. Susun Workflow dengan Gemini AI</h2>
       <p class="hint">Masukkan Gemini API Key dari Google AI Studio (kosongkan jika server sudah mengatur <code>GEMINI_API_KEY</code>).</p>
       <input type="password" id="geminiKey" placeholder="AIza... (opsional jika sudah diset di server)" />
       <button class="btn ai" id="aiBtn" onclick="generateWorkflow()">Susun Workflow dengan AI</button>
       <div class="status" id="aiStatus"></div>
       <div class="workflow-box" id="workflowOutput" style="display:none; margin-top:12px;"></div>
     </div>
+
+    <div class="card" id="resultCard" style="display:none;">
+      <h2>6. Raw JSON Evidence (REA &amp; JADX)</h2>
+      <pre id="resultJson"></pre>
+    </div>
   </div>
 
   <script>
     let lastAnalysis = null;
+    let codeItems = [];
 
     async function analyzeApk() {
       const fileInput = document.getElementById('apkFile');
@@ -144,7 +170,7 @@
 
       btn.disabled = true;
       status.className = 'status';
-      status.textContent = 'Mengunggah dan menganalisis dengan REA...';
+      status.textContent = 'Mengunggah dan menganalisis dengan REA & JADX...';
 
       try {
         const res = await fetch('/api/analyze', { method: 'POST', body: formData });
@@ -155,10 +181,12 @@
         status.className = 'status ok';
         status.textContent = 'Analisis selesai.';
 
-        document.getElementById('resultCard').style.display = 'block';
+        renderSummary(data);
+        renderCodeExplorer(data);
+        renderNative(data);
+
         document.getElementById('aiCard').style.display = 'block';
-        document.getElementById('resultMeta').textContent =
-          `File: ${data.fileName} (${(data.sizeBytes / 1024 / 1024).toFixed(2)} MB) · JADX: ${data.jadx.available ? data.jadx.fileCount + ' file Java ditemukan' : data.jadx.reason}`;
+        document.getElementById('resultCard').style.display = 'block';
         document.getElementById('resultJson').textContent = JSON.stringify(data, null, 2);
       } catch (err) {
         status.className = 'status err';
@@ -166,6 +194,69 @@
       } finally {
         btn.disabled = false;
       }
+    }
+
+    function renderSummary(data) {
+      const card = document.getElementById('summaryCard');
+      card.style.display = 'block';
+      const badges = [];
+      const jadx = data.jadx || {};
+
+      badges.push(`<span class="badge ok">${data.fileName} (${(data.sizeBytes / 1024 / 1024).toFixed(2)} MB)</span>`);
+      if (jadx.available) {
+        badges.push(`<span class="badge info">JADX: ${jadx.fileCount} file Java</span>`);
+        if (jadx.detection?.engines?.length) {
+          jadx.detection.engines.forEach(e => badges.push(`<span class="badge info">${e}</span>`));
+        }
+        if (jadx.detection?.obfuscationSuspected) {
+          badges.push(`<span class="badge warn">Terindikasi Obfuscation (${Math.round(jadx.detection.shortClassNameRatio * 100)}% nama pendek)</span>`);
+        }
+      } else {
+        badges.push(`<span class="badge warn">JADX tidak aktif: ${jadx.reason || 'belum terpasang'}</span>`);
+      }
+
+      document.getElementById('badges').innerHTML = badges.join('');
+
+      const ms = jadx.manifestSummary;
+      document.getElementById('manifestInfo').textContent = ms
+        ? `Package: ${ms.packageName || '-'} · Izin: ${ms.permissions.length} · Activities: ${ms.components.activities.length} · Services: ${ms.components.services.length} · Receivers: ${ms.components.receivers.length}`
+        : 'AndroidManifest.xml tidak berhasil didekode (pastikan JADX terpasang di server).';
+    }
+
+    function renderCodeExplorer(data) {
+      codeItems = [];
+      if (data.jadx?.manifestXml) {
+        codeItems.push({ path: 'AndroidManifest.xml', content: data.jadx.manifestXml });
+      }
+      if (Array.isArray(data.jadx?.codeSamples)) {
+        codeItems.push(...data.jadx.codeSamples);
+      }
+
+      const card = document.getElementById('codeCard');
+      if (codeItems.length === 0) {
+        card.style.display = 'none';
+        return;
+      }
+      card.style.display = 'block';
+      const select = document.getElementById('codeSelect');
+      select.innerHTML = codeItems.map((it, i) => `<option value="${i}">${it.path}</option>`).join('');
+      renderSelectedCode();
+    }
+
+    function renderSelectedCode() {
+      const idx = Number(document.getElementById('codeSelect').value || 0);
+      document.getElementById('codeViewer').textContent = codeItems[idx]?.content || '';
+    }
+
+    function renderNative(data) {
+      const native = data.jadx?.native;
+      const card = document.getElementById('nativeCard');
+      if (!native || !native.count) {
+        card.style.display = 'none';
+        return;
+      }
+      card.style.display = 'block';
+      document.getElementById('nativeViewer').textContent = JSON.stringify(native, null, 2);
     }
 
     async function generateWorkflow() {
