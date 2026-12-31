@@ -1,0 +1,45 @@
+name: REA Analyze APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "URL file APK yang akan dianalisis"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        run: |
+          if [[ ! "$APK_URL" =~ ^https?:// ]]; then
+            echo "URL APK harus menggunakan skema http:// atau https://"
+            exit 1
+          fi
+          curl -fsSL --max-filesize 209715200 -o target.apk "$APK_URL"
+
+      - name: Jalankan REA
+        run: |
+          mkdir -p out
+          npx -y rea-agents@latest inspect-artifact target.apk --json > out/rea-result.json
+
+      - name: Upload hasil analisis
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-result
+          path: out/rea-result.json

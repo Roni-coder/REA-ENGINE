@@ -17,7 +17,14 @@ export default defineConfig({
   description:
     "Reverse engineer binaries, applications, and runtime behavior with one CLI and MCP server.",
   lang: "en-US",
-  base: "/rea/",
+  base: "/",
+  vite: {
+    server: {
+      host: "0.0.0.0",
+      port: 3000,
+      allowedHosts: true,
+    },
+  },
   rewrites,
   markdown: {
     config(md) {

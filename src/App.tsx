@@ -1,0 +1,371 @@
+import { useCallback, useEffect, useState } from "react";
+import { Download, PanelLeft, Upload } from "lucide-react";
+import type { FileEntryDetail, SessionSummary } from "../shared/types";
+import {
+  fetchFileDetail,
+  fetchSession,
+  fetchSessions,
+  removeSession,
+  requestAiWorkflow,
+  uploadAndAnalyze,
+  type SessionListItem,
+} from "./api/client";
+import { AiFinderPanel } from "./components/AiFinderPanel";
+import { FileInspector } from "./components/FileInspector";
+import { FileSidebar } from "./components/FileSidebar";
+import { GitHubEnginePanel } from "./components/GitHubEnginePanel";
+import { NetworkPanel } from "./components/NetworkPanel";
+import { OverviewPanel } from "./components/OverviewPanel";
+import { UploadScreen } from "./components/UploadScreen";
+import { WorkflowPanel } from "./components/WorkflowPanel";
+
+type ActiveTab = "overview" | "inspector" | "workflow" | "network" | "ai" | "github";
+
+export default function App() {
+  const [recentSessions, setRecentSessions] = useState<SessionListItem[]>([]);
+  const [session, setSession] = useState<SessionSummary | null>(null);
+  const [standaloneMode, setStandaloneMode] = useState<"upload" | "github">("upload");
+  const [tab, setTab] = useState<ActiveTab>("overview");
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [fileDetail, setFileDetail] = useState<FileEntryDetail | null>(null);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [highlightLine, setHighlightLine] = useState<number | null>(null);
+  const [highlightEndLine, setHighlightEndLine] = useState<number | null>(null);
+
+  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [aiWorkflowError, setAiWorkflowError] = useState<string | null>(null);
+  const [aiInitialQuery, setAiInitialQuery] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const items = await fetchSessions();
+      setRecentSessions(items);
+    } catch {
+      setRecentSessions([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSessions();
+  }, [refreshSessions]);
+
+  const openFile = useCallback(
+    async (filePath: string, lineStart?: number, lineEnd?: number) => {
+      if (!session) return;
+      setSelectedPath(filePath);
+      setHighlightLine(lineStart ?? null);
+      setHighlightEndLine(lineEnd ?? lineStart ?? null);
+      setTab("inspector");
+      setSidebarOpen(false);
+      setFileLoading(true);
+      setFileError(null);
+      try {
+        const detail = await fetchFileDetail(session.sessionId, filePath);
+        setFileDetail(detail);
+      } catch (err) {
+        setFileError(err instanceof Error ? err.message : "Gagal memuat file.");
+        setFileDetail(null);
+      } finally {
+        setFileLoading(false);
+      }
+    },
+    [session],
+  );
+
+  const handleUpload = async (
+    files: File[],
+    relativePaths: string[],
+    uploadMode: "archive" | "folder" | "files" | "single",
+  ) => {
+    setIsUploading(true);
+    setUploadError(null);
+    try {
+      const summary = await uploadAndAnalyze(files, relativePaths, uploadMode);
+      setSession(summary);
+      setTab("overview");
+      setSelectedPath(null);
+      setFileDetail(null);
+      setHighlightLine(null);
+      setHighlightEndLine(null);
+      setAiWorkflowError(null);
+      await refreshSessions();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Gagal menganalisis file yang diunggah.");
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleOpenSession = async (sessionId: string) => {
+    setIsUploading(true);
+    setUploadError(null);
+    try {
+      const summary = await fetchSession(sessionId);
+      setSession(summary);
+      setTab("overview");
+      setSelectedPath(null);
+      setFileDetail(null);
+      setAiWorkflowError(null);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Sesi tidak dapat dibuka.");
+      await refreshSessions();
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    await removeSession(sessionId);
+    if (session?.sessionId === sessionId) {
+      setSession(null);
+    }
+    await refreshSessions();
+  };
+
+  const handleGenerateAiWorkflow = async () => {
+    if (!session) return;
+    setIsGeneratingAi(true);
+    setAiWorkflowError(null);
+    try {
+      const workflow = await requestAiWorkflow(session.sessionId);
+      setSession((prev) => (prev ? { ...prev, workflow } : prev));
+    } catch (err) {
+      setAiWorkflowError(
+        err instanceof Error ? err.message : "Gagal menyusun alur kerja dengan AI.",
+      );
+    } finally {
+      setIsGeneratingAi(false);
+    }
+  };
+
+  const handleAskAiAboutFile = (filePath: string) => {
+    setAiInitialQuery(`Jelaskan fungsi file ${filePath}, perannya dalam alur kerja, dan bagian yang aman diubah.`);
+    setTab("ai");
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-slate-50">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-5">
+        <button
+          type="button"
+          onClick={() => {
+            setSession(null);
+            setStandaloneMode("upload");
+          }}
+          className="cursor-pointer text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+        >
+          REA Studio
+        </button>
+
+        {session ? (
+          <>
+            <nav className="hidden items-center gap-6 md:flex">
+              {(
+                [
+                  ["overview", "Ringkasan"],
+                  ["inspector", "Inspektor"],
+                  ["workflow", "Alur Kerja"],
+                  ["network", "Jaringan"],
+                  ["ai", "Cari AI"],
+                  ["github", "Engine REA"],
+                ] as Array<[ActiveTab, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`cursor-pointer border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    tab === id
+                      ? "border-blue-700 text-blue-700"
+                      : "border-transparent text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen((v) => !v)}
+                aria-label="Tampilkan daftar file"
+                className="cursor-pointer rounded-md border border-slate-200 p-2 text-slate-700 hover:bg-slate-50 lg:hidden"
+              >
+                <PanelLeft className="h-4 w-4" />
+              </button>
+              <a
+                href={`/api/sessions/${encodeURIComponent(session.sessionId)}/export`}
+                className="hidden items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 sm:inline-flex whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Ekspor JSON
+              </a>
+              <button
+                type="button"
+                onClick={() => setSession(null)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Unggah Baru
+              </button>
+            </div>
+          </>
+        ) : (
+          <nav className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setStandaloneMode("upload")}
+              className={`cursor-pointer border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                standaloneMode === "upload"
+                  ? "border-blue-700 text-blue-700"
+                  : "border-transparent text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Unggah File
+            </button>
+            <button
+              type="button"
+              onClick={() => setStandaloneMode("github")}
+              className={`cursor-pointer border-b-2 py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                standaloneMode === "github"
+                  ? "border-blue-700 text-blue-700"
+                  : "border-transparent text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Engine REA (GitHub Actions)
+            </button>
+          </nav>
+        )}
+      </header>
+
+      {session && (
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-1.5 md:hidden">
+          {(
+            [
+              ["overview", "Ringkasan"],
+              ["inspector", "Inspektor"],
+              ["workflow", "Alur Kerja"],
+              ["network", "Jaringan"],
+              ["ai", "Cari AI"],
+              ["github", "Engine REA"],
+            ] as Array<[ActiveTab, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                tab === id ? "bg-blue-700 text-white" : "text-slate-600"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!session ? (
+        <div className="flex flex-1 flex-col overflow-y-auto">
+          {standaloneMode === "github" ? (
+            <GitHubEnginePanel />
+          ) : (
+            <UploadScreen
+              isUploading={isUploading}
+              error={uploadError}
+              recentSessions={recentSessions}
+              onUpload={handleUpload}
+              onOpenSession={handleOpenSession}
+              onDeleteSession={handleDeleteSession}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <div
+            className={`${
+              sidebarOpen ? "fixed inset-y-14 left-0 z-30 flex shadow-xl lg:static lg:shadow-none" : "hidden lg:flex"
+            }`}
+          >
+            <FileSidebar
+              sessionId={session.sessionId}
+              files={session.files}
+              selectedPath={selectedPath}
+              onSelectFile={(path, line) => void openFile(path, line)}
+            />
+          </div>
+
+          {sidebarOpen && (
+            <button
+              type="button"
+              aria-label="Tutup panel file"
+              onClick={() => setSidebarOpen(false)}
+              className="fixed inset-0 top-14 z-20 bg-slate-900/20 lg:hidden"
+            />
+          )}
+
+          <main className="min-w-0 flex-1 overflow-y-auto bg-slate-50">
+            {tab === "overview" && (
+              <OverviewPanel
+                session={session}
+                onOpenFile={(path) => void openFile(path)}
+                onGoToWorkflow={() => setTab("workflow")}
+                onGoToAiSearch={() => setTab("ai")}
+              />
+            )}
+            {tab === "inspector" && (
+              <FileInspector
+                detail={fileDetail}
+                loading={fileLoading}
+                error={fileError}
+                highlightLine={highlightLine}
+                highlightEndLine={highlightEndLine}
+                onAskAiAboutFile={handleAskAiAboutFile}
+              />
+            )}
+            {tab === "workflow" && (
+              <WorkflowPanel
+                workflow={session.workflow}
+                isGeneratingAi={isGeneratingAi}
+                aiError={aiWorkflowError}
+                onGenerateAiWorkflow={() => void handleGenerateAiWorkflow()}
+                onOpenFile={(path) => void openFile(path)}
+              />
+            )}
+            {tab === "network" && (
+              <NetworkPanel
+                sessionId={session.sessionId}
+                network={session.network}
+                dynamicCapture={session.dynamicCapture ?? null}
+                onUpdateNetwork={(network) =>
+                  setSession((prev) => (prev ? { ...prev, network } : prev))
+                }
+                onUpdateCapture={(dynamicCapture) =>
+                  setSession((prev) => (prev ? { ...prev, dynamicCapture } : prev))
+                }
+                onOpenFile={(path) => void openFile(path)}
+              />
+            )}
+            {tab === "ai" && (
+              <AiFinderPanel
+                sessionId={session.sessionId}
+                isAndroidPackage={session.primaryFormat.isAndroidPackage || Boolean(session.manifest)}
+                initialQuery={aiInitialQuery}
+                onClearInitialQuery={() => setAiInitialQuery(null)}
+                onOpenFileAtLine={(path, lineStart, lineEnd) =>
+                  void openFile(path, lineStart, lineEnd)
+                }
+              />
+            )}
+            {tab === "github" && <GitHubEnginePanel />}
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}

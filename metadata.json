@@ -1,0 +1,8 @@
+{
+  "name": "REA Studio",
+  "description": "Upload APK, ZIP, archive, or source folders for detailed backend static inspection, decompilation summaries, visual app workflow mapping, and AI-assisted code location search.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
