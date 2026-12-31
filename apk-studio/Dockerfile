@@ -2,6 +2,7 @@ FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
+    binutils \
     curl \
     unzip \
     openjdk-17-jre-headless \
