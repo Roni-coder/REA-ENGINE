@@ -251,7 +251,49 @@ export interface SessionSummary {
   workflow: WorkflowMap;
   network: StaticNetworkProfile;
   dynamicCapture: DynamicCaptureReport | null;
+  simulator: SimulatorModel;
   limitations: string[];
+}
+
+export interface SimulatorWidget {
+  id: string;
+  widgetType: "button" | "input" | "text" | "image" | "list" | "switch" | "nav";
+  rawTag: string;
+  androidId?: string;
+  label: string;
+  hint?: string;
+  onClick?: string;
+  sourceFile: string;
+  basis: EvidenceBasis;
+  codeHandlers: string[];
+  linkedFiles: string[];
+  networkEndpoints: string[];
+  targetScreenId?: string;
+}
+
+export interface SimulatorScreen {
+  id: string;
+  title: string;
+  subtitle: string;
+  activityName: string;
+  isLauncher: boolean;
+  exported?: boolean;
+  layoutFile?: string;
+  sourceFile?: string;
+  basis: EvidenceBasis;
+  widgets: SimulatorWidget[];
+  lifecycleMethods: string[];
+  relatedFiles: string[];
+  relatedEndpoints: string[];
+  permissionsUsed: string[];
+}
+
+export interface SimulatorModel {
+  appName: string;
+  packageName: string | null;
+  kind: "android" | "web" | "generic";
+  note: string;
+  screens: SimulatorScreen[];
 }
 
 export interface NetworkLibraryMatch {

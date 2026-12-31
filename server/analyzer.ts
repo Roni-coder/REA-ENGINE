@@ -12,6 +12,7 @@ import type {
   ManifestSummary,
   NativeToolInspection,
   SessionSummary,
+  SimulatorModel,
   StaticNetworkProfile,
   TextSearchResult,
   WorkflowEdge,
@@ -23,6 +24,7 @@ import { detectFormat, inspectBinaryHeader } from "./binary.js";
 import { isDexFile, parseDex, renderDexOutline } from "./dex.js";
 import { inspectElfWithSystemTools, isElfBytes } from "./nativeTools.js";
 import { buildStaticNetworkProfile } from "./networkAnalyzer.js";
+import { buildSimulatorModel } from "./simulatorBuilder.js";
 
 configure({ useWebWorkers: false });
 
@@ -58,6 +60,7 @@ export interface StoredSession {
   workflow: WorkflowMap;
   network: StaticNetworkProfile;
   dynamicCapture: DynamicCaptureReport | null;
+  simulator: SimulatorModel;
   limitations: string[];
 }
 
@@ -338,6 +341,19 @@ function processSingleEntry(
       ...manifest.activities.slice(0, 20).map((a) => `activity ${a.name}`),
       ...manifest.services.slice(0, 10).map((s) => `service ${s.name}`),
     ];
+  } else if (ext === "xml" && isBinaryAxml(bytes)) {
+    try {
+      const decoded = decodeBinaryAxml(bytes).decodedXml;
+      content =
+        decoded.length > MAX_TEXT_PREVIEW_CHARS
+          ? decoded.slice(0, MAX_TEXT_PREVIEW_CHARS)
+          : decoded;
+      truncated = decoded.length > MAX_TEXT_PREVIEW_CHARS;
+      hasTextContent = content.length > 0;
+      urls = extractUrls(content);
+    } catch {
+      binaryHeader = inspectBinaryHeader(name, bytes);
+    }
   } else if (isDexFile(bytes)) {
     dexSummary = parseDex(path, bytes);
     content = renderDexOutline(dexSummary);
@@ -820,6 +836,13 @@ export async function analyzeUploadedInputs(
   );
 
   const network = buildStaticNetworkProfile(extractedFiles, dexSummaries, manifest);
+  const simulator = buildSimulatorModel(
+    sessionName,
+    manifest,
+    dexSummaries,
+    extractedFiles,
+    network,
+  );
 
   const session: StoredSession = {
     sessionId: randomUUID(),
@@ -838,6 +861,7 @@ export async function analyzeUploadedInputs(
     workflow,
     network,
     dynamicCapture: null,
+    simulator,
     limitations,
   };
 
@@ -936,6 +960,7 @@ export function toSessionSummary(session: StoredSession): SessionSummary {
     workflow: session.workflow,
     network: session.network,
     dynamicCapture: session.dynamicCapture,
+    simulator: session.simulator,
     limitations: session.limitations,
   };
 }

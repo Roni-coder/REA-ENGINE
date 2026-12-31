@@ -16,15 +16,24 @@ import { FileSidebar } from "./components/FileSidebar";
 import { GitHubEnginePanel } from "./components/GitHubEnginePanel";
 import { NetworkPanel } from "./components/NetworkPanel";
 import { OverviewPanel } from "./components/OverviewPanel";
+import { SimulatorPanel } from "./components/SimulatorPanel";
 import { UploadScreen } from "./components/UploadScreen";
 import { WorkflowPanel } from "./components/WorkflowPanel";
 
-type ActiveTab = "overview" | "inspector" | "workflow" | "network" | "ai" | "github";
+type ActiveTab =
+  | "overview"
+  | "inspector"
+  | "workflow"
+  | "simulator"
+  | "network"
+  | "ai"
+  | "github";
 
 const SESSION_TABS: Array<[ActiveTab, string]> = [
   ["overview", "Ringkasan"],
   ["inspector", "Inspektor"],
   ["workflow", "Alur Kerja"],
+  ["simulator", "Simulasi APK"],
   ["network", "Jaringan"],
   ["ai", "Cari AI"],
   ["github", "Engine REA"],
@@ -203,7 +212,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-slate-50">
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-5">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-5">
         <button
           type="button"
           onClick={() => {
@@ -217,7 +226,7 @@ export default function App() {
 
         {session ? (
           <>
-            <nav className="hidden items-center gap-6 md:flex">
+            <nav className="hidden min-w-0 items-center gap-4 overflow-x-auto md:flex xl:gap-6">
               {SESSION_TABS.map(([id, label]) => {
                 const busy = isTabBusy(id);
                 return (
@@ -403,6 +412,17 @@ export default function App() {
                 isActive={tab === "workflow"}
                 onGenerateAiWorkflow={() => void handleGenerateAiWorkflow()}
                 onOpenFile={(path) => void openFile(path)}
+              />
+            </div>
+
+            <div className={tab === "simulator" ? "block" : "hidden"}>
+              <SimulatorPanel
+                simulator={session.simulator}
+                onOpenFile={(path) => void openFile(path)}
+                onAskAi={(q) => {
+                  setAiInitialQuery(q);
+                  setTab("ai");
+                }}
               />
             </div>
 

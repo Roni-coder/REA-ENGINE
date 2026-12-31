@@ -71,10 +71,23 @@ function assertSessionSummary(data: unknown): SessionSummary {
           domains: [],
           callChains: [],
         };
+  const simulator =
+    summary.simulator &&
+    typeof summary.simulator === "object" &&
+    Array.isArray(summary.simulator.screens)
+      ? summary.simulator
+      : {
+          appName: summary.name,
+          packageName: summary.manifest?.packageName ?? null,
+          kind: "generic" as const,
+          note: "Belum ada layar UI yang dapat disimulasikan pada sesi ini.",
+          screens: [],
+        };
   return {
     ...summary,
     network,
     dynamicCapture: summary.dynamicCapture ?? null,
+    simulator,
   };
 }
 
