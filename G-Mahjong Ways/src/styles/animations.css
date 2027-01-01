@@ -1,0 +1,108 @@
+@keyframes mw-reel-spin {
+  0% {
+    transform: translateY(-6%);
+    filter: blur(0.6px);
+  }
+  50% {
+    transform: translateY(6%);
+    filter: blur(1.4px);
+  }
+  100% {
+    transform: translateY(-6%);
+    filter: blur(0.6px);
+  }
+}
+
+@keyframes mw-symbol-land {
+  0% {
+    transform: translateY(-14%) scale(0.96);
+    opacity: 0.72;
+  }
+  70% {
+    transform: translateY(3%) scale(1.02);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes mw-win-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(246, 211, 101, 0.85),
+      0 0 18px rgba(246, 211, 101, 0.55);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px rgba(255, 232, 150, 1),
+      0 0 28px rgba(255, 210, 80, 0.85);
+    transform: scale(1.04);
+  }
+}
+
+@keyframes mw-symbol-remove {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.65);
+    opacity: 0;
+  }
+}
+
+@keyframes mw-cascade-fall {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.85;
+  }
+  80% {
+    transform: translateY(4%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes mw-multiplier-pop {
+  0% {
+    transform: scale(0.92);
+  }
+  50% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.anim-reel-spinning {
+  animation: mw-reel-spin 0.18s linear infinite;
+}
+
+.anim-symbol-landing {
+  animation: mw-symbol-land 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-symbol-winning {
+  animation: mw-win-pulse 0.85s ease-in-out infinite;
+  z-index: 2;
+}
+
+.anim-symbol-removing {
+  animation: mw-symbol-remove 0.24s ease-in forwards;
+}
+
+.anim-symbol-falling {
+  animation: mw-cascade-fall 0.34s cubic-bezier(0.2, 0.85, 0.35, 1) both;
+}
+
+.anim-multiplier-active {
+  animation: mw-multiplier-pop 0.32s ease-out;
+}
